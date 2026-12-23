@@ -337,6 +337,10 @@ class GatewayMixin:
             gateway = pix.GATEWAYS.get(pay["gateway"], (pay["gateway"] or "-",))[0]
             extra = (f"\n\nBot: @{esc(pay['target_username'])}"
                      if pay["target_username"] else "")
+            proc = pay["processing_fee"] if "processing_fee" in pay.keys() else 0
+            if scope == 0 and proc:
+                extra += (f"\n\nAtivação: {money(pay['amount'] - proc)} + "
+                          f"processamento: {money(proc)}")
             lines.append(f"✅ <b>{money(pay['amount'])}</b>\n\n"
                          f"Data: {when_text}\n\n"
                          f"Gateway: {esc(gateway)}{extra}\n\n"

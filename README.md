@@ -97,7 +97,10 @@ Combinações prontas oferecidas na criação, por exemplo:
 5. **Pagamento da taxa única** — Pix da taxa de ativação (padrão R$ 10,00)
    pelos mesmos gateways: **Mercado Pago, MisticPay ou WyzeCash**. Pode
    pagar durante ou depois do teste. É **uma vez só, permanente**: sem
-   mensalidade.
+   mensalidade. Ao Pix é somada a **taxa de processamento** (padrão
+   R$ 1,60, editável/zerável no ADM), para a dona receber a taxa líquida;
+   ela só aparece na tela do Pix gerado, com a composição
+   (ativação + processamento = total).
 6. **Ativação automática** — pagou, o bot dele ativa na hora, para sempre.
    O canal de notificações recebe um post bonito de "novo bot contratado",
    com tipo do bot, data e hora. **Só dois eventos postam no canal:**
@@ -139,8 +142,9 @@ principal:
   avisa sem travar o resto. Banir um bot específico continua existindo.
 - **Canal** — trocar o canal, definir o link de entrada ou remover.
 - **Editar a taxa** de ativação (valor padrão inicial vem de
-  `ACTIVATION_FEE_CENTS`). O valor novo vale também para quem já criou o
-  bot e ainda não pagou.
+  `ACTIVATION_FEE_CENTS`) e a **taxa de processamento** somada ao Pix
+  (padrão R$ 1,60; 0 desliga). Os valores novos valem também para quem
+  já criou o bot e ainda não pagou.
 - **Pagamentos e gateways** — painel completo dos gateways que recebem a
   taxa no bot principal (veja a seção Pix): ativo marcado, credenciais
   mascaradas, configurar/editar/excluir, ver por 30 segundos,

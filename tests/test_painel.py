@@ -349,7 +349,7 @@ class PanelTest(unittest.TestCase):
     def test_fee_change_reflects_in_pending_reminder_and_charge(self):
         t = self.create_bot(190, "sim", 1900)
         self.advance(minutes=6)
-        self.panel.dispatch_master(cb(ADMIN, "a:fee"))
+        self.panel.dispatch_master(cb(ADMIN, "a:feeset"))
         self.panel.dispatch_master(msg(ADMIN, "19,90"))
         self.assertEqual(self.panel.fee_cents(), 1990)
         self.panel.process_trial_reminders()
@@ -357,7 +357,55 @@ class PanelTest(unittest.TestCase):
         self.assertNotIn("R$ 10,00", self.reminders(190)[-1])
         self.panel.dispatch_master(cb(190, f"m:pay:{t['id']}"))
         payment = self.db.one("SELECT * FROM payments WHERE purpose='activation'")
-        self.assertEqual(payment["amount"], 1990)
+        self.assertEqual(payment["amount"], 1990 + 160)  # taxa + processamento
+
+    def test_processing_fee_only_on_pix_screen(self):
+        # padrão R$ 1,60 somado só no Pix: 10,00 + 1,60 = 11,60
+        self.assertEqual(self.panel.processing_fee_cents(), 160)
+        t = self.create_bot(195, "store", 1950)
+        # antes de gerar o Pix: nenhum texto fala de taxa de processamento/11,60
+        antes = "\n".join(self.master_texts(195))
+        self.assertNotIn("processamento", antes)
+        self.assertNotIn("11,60", antes)
+        self.advance(minutes=6)
+        self.panel.process_trial_reminders()
+        lembrete = self.reminders(195)[-1]
+        self.assertIn("R$ 10,00", lembrete)
+        self.assertNotIn("processamento", lembrete)
+        self.assertNotIn("11,60", lembrete)
+        # gera o Pix: total 11,60 com a composição clara na tela
+        self.panel.dispatch_master(cb(195, f"m:pay:{t['id']}"))
+        payment = self.db.one("SELECT * FROM payments WHERE purpose='activation'")
+        self.assertEqual(payment["amount"], 1160)
+        self.assertEqual(payment["processing_fee"], 160)
+        tela = self.master_texts(195)[-1]
+        self.assertIn("Ativação: <b>R$ 10,00</b>", tela)
+        self.assertIn("Taxa de processamento do Pix: <b>R$ 1,60</b>", tela)
+        self.assertIn("Total: <b>R$ 11,60</b>", tela)
+        # pagar o total ativa permanente
+        self.pix.paid_refs.add(payment["ref"])
+        self.panel.dispatch_master(cb(195, f"m:checkpay:{payment['id']}"))
+        self.assertEqual(self.db.tenant(t["id"])["status"], "active")
+        # Pix pagos no ADM mostram total e composição
+        self.panel.dispatch_master(cb(ADMIN, "a:gwpix"))
+        pagos = self.master_texts(ADMIN)[-1]
+        self.assertIn("R$ 11,60", pagos)
+        self.assertIn("Ativação: R$ 10,00 + processamento: R$ 1,60", pagos)
+        # editável no ADM
+        self.panel.dispatch_master(cb(ADMIN, "a:procfee"))
+        self.panel.dispatch_master(msg(ADMIN, "2,00"))
+        self.assertEqual(self.panel.processing_fee_cents(), 200)
+        # zerável: volta a cobrar só os R$ 10, sem linha de taxa
+        self.panel.dispatch_master(cb(ADMIN, "a:procfee"))
+        self.panel.dispatch_master(msg(ADMIN, "0"))
+        self.assertEqual(self.panel.processing_fee_cents(), 0)
+        t2 = self.create_bot(196, "gigas", 1951)
+        self.panel.dispatch_master(cb(196, f"m:pay:{t2['id']}"))
+        payment2 = self.db.one(
+            "SELECT * FROM payments WHERE purpose='activation' ORDER BY id DESC")
+        self.assertEqual(payment2["amount"], 1000)
+        self.assertEqual(payment2["processing_fee"], 0)
+        self.assertNotIn("processamento", self.master_texts(196)[-1])
 
     def test_master_gateways_only_three(self):
         self.assertEqual(set(pix_module.GATEWAYS), {"MISTIC", "MERCADO", "WYZE"})
@@ -433,7 +481,7 @@ class PanelTest(unittest.TestCase):
         tenant = self.create_bot(300, "completo", 3000)
         self.panel.dispatch_master(cb(300, f"m:pay:{tenant['id']}"))
         payment = self.db.one("SELECT * FROM payments WHERE purpose='activation'")
-        self.assertEqual(payment["amount"], 1000)
+        self.assertEqual(payment["amount"], 1160)  # R$ 10 + R$ 1,60 processamento
         self.panel.dispatch_master(cb(300, f"m:checkpay:{payment['id']}"))
         self.assertEqual(self.db.tenant(tenant["id"])["status"], "pending_payment")
         self.pix.paid_refs.add(payment["ref"])
@@ -443,7 +491,7 @@ class PanelTest(unittest.TestCase):
         self.panel.dispatch_master(cb(300, f"m:checkpay:{payment['id']}"))
         self.panel.poll_pending_payments()
         stats = self.panel._stats()
-        self.assertEqual(stats["revenue"], 1000)
+        self.assertEqual(stats["revenue"], 1160)
         self.assertEqual(stats["clients"], 1)
         master = self.panel.master_client()
         self.assertEqual(len(master.documents), 1)
@@ -559,7 +607,7 @@ class PanelTest(unittest.TestCase):
         t = self.create_bot(900, "gigas", 9000)
         self.panel.dispatch_master(cb(ADMIN, f"a:act:free:{t['id']}"))
         self.assertEqual(self.db.tenant(t["id"])["status"], "active")
-        self.panel.dispatch_master(cb(ADMIN, "a:fee"))
+        self.panel.dispatch_master(cb(ADMIN, "a:feeset"))
         self.panel.dispatch_master(msg(ADMIN, "19,90"))
         self.assertEqual(self.panel.fee_cents(), 1990)
 

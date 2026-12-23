@@ -29,6 +29,19 @@ class MasterMixin:
         except ValueError:
             return self.default_fee
 
+    def processing_fee_cents(self):
+        """Taxa de processamento somada só no Pix da ativação (padrão
+        R$ 1,60 = R$ 0,80 receber + R$ 0,80 sacar), para a dona receber
+        a taxa líquida. Editável/zerável no ADM; só aparece na tela do
+        Pix gerado, nunca antes."""
+        raw = self.db.get("processing_fee_cents")
+        if raw is None or raw == "":
+            return 160
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            return 160
+
     def channel(self):
         return self.db.get("channel_id") or self.channel_id
 
@@ -568,7 +581,9 @@ class MasterMixin:
             if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
                 return ctx.show("E-mail inválido. Envie um e-mail válido:")
         ref = new_ref("FEE")
-        amount = self.fee_cents()
+        fee = self.fee_cents()
+        processing = self.processing_fee_cents()
+        amount = fee + processing
         desc = f"Ativacao de bot @{tenant['username']}"
         try:
             external, copy_paste = self.pix_create(
@@ -578,10 +593,10 @@ class MasterMixin:
         except pix.PixError as exc:
             return ctx.show(f"⚠️ {esc(exc)} Tente novamente em instantes.")
         cur = db.x("INSERT INTO payments(tenant_id,target_tenant_id,user_id,purpose,ref,"
-                   "gateway,external_id,amount,status,copy_paste,created_at) "
-                   "VALUES(0,?,?, 'activation',?,?,?,?, 'pending',?,?)",
+                   "gateway,external_id,amount,processing_fee,status,copy_paste,created_at) "
+                   "VALUES(0,?,?, 'activation',?,?,?,?,?, 'pending',?,?)",
                    (tenant["id"], ctx.user_id, ref, gateway, external, amount,
-                    copy_paste, now_iso()))
+                    processing, copy_paste, now_iso()))
         payment_id = cur.lastrowid
         db.clear_session("master", 0, ctx.user_id)
         png = qr_png(copy_paste)
@@ -590,8 +605,13 @@ class MasterMixin:
                 ctx.client.send_photo_bytes(ctx.chat_id, png, "📷 QR Code do Pix")
             except TelegramError:
                 pass
+        breakdown = (f"Ativação: <b>{money(fee)}</b>\n\n"
+                     f"Taxa de processamento do Pix: <b>{money(processing)}</b>\n\n"
+                     f"Total: <b>{money(amount)}</b>\n\n"
+                     if processing else "")
         ctx.send(f"💳 <b>Pix de {money(amount)}</b>\n\n"
                  f"Ativação permanente do bot @{esc(tenant['username'])}.\n\n"
+                 + breakdown +
                  "✅ É pagamento <b>único e permanente</b>.\n\n"
                  "Pagou uma vez, nunca mais paga: sem mensalidade.\n\n"
                  "Seu bot já está online e libera na hora da confirmação.\n\n"
@@ -797,7 +817,9 @@ class MasterMixin:
                 f"🔒 Travados aguardando pagamento: <b>{stats['pending']}</b>\n\n"
                 "━━━━━━━━━━━━━━━\n\n"
                 f"💰 Arrecadado em taxas: <b>{money(stats['revenue'])}</b>\n\n"
-                f"💳 Taxa atual: <b>{money(self.fee_cents())}</b>\n\n"
+                f"💳 Taxa atual: <b>{money(self.fee_cents())}</b> "
+                f"(+ {money(self.processing_fee_cents())} de processamento no Pix "
+                f"= {money(self.fee_cents() + self.processing_fee_cents())})\n\n"
                 f"📣 Canal: {esc(self.channel() or 'não configurado')}\n\n"
                 f"🏦 Gateway da taxa: "
                 f"{esc(pix.GATEWAYS[self.master_gateway()][0] if self.master_gateway() else 'não configurado')}\n\n"
@@ -860,9 +882,31 @@ class MasterMixin:
         if cb.startswith("a:unbanyes:"):
             return self._admin_unban_execute(ctx, int(cb.split(":")[2]))
         if cb == "a:fee":
+            return ctx.show(
+                "💳 <b>Taxa de ativação</b>\n\n"
+                f"Taxa que você recebe líquida: <b>{money(self.fee_cents())}</b>\n\n"
+                f"Taxa de processamento somada no Pix: "
+                f"<b>{money(self.processing_fee_cents())}</b>\n\n"
+                f"Total cobrado no Pix: "
+                f"<b>{money(self.fee_cents() + self.processing_fee_cents())}</b>\n\n"
+                "Para o cliente, tudo continua sendo só a taxa: a de "
+                "processamento só aparece na tela do Pix gerado.",
+                [[("💳 Editar taxa", "a:feeset")],
+                 [("🧾 Editar taxa de processamento", "a:procfee")],
+                 [("👑 ADM", "a:home")]])
+        if cb == "a:feeset":
             db.set_session("master", 0, ctx.user_id, "admin_fee", {})
             return ctx.show(f"Taxa atual: {money(self.fee_cents())}. Envie o novo valor "
                             "(ex.: 15 ou 19,90):")
+        if cb == "a:procfee":
+            db.set_session("master", 0, ctx.user_id, "admin_proc_fee", {})
+            return ctx.show(
+                f"Taxa de processamento atual: "
+                f"<b>{money(self.processing_fee_cents())}</b>.\n\n"
+                "É o valor somado ao Pix da ativação para você receber a "
+                "taxa líquida (ex.: 0,80 pra receber + 0,80 pra sacar = "
+                "1,60). Só aparece na tela do Pix gerado.\n\n"
+                "Envie o novo valor (ex.: 1,60) ou <b>0</b> para não cobrar:")
         if cb == "a:channel":
             return ctx.show(
                 "📣 <b>Canal de notificações</b>\n\n"
@@ -1526,7 +1570,25 @@ class MasterMixin:
             return ctx.show(f"✅ Taxa atualizada para {money(value)}. Vale também para "
                             "quem já criou o bot e ainda não pagou: os lembretes e o "
                             "próximo Pix gerado já mostram o valor novo.",
-                            [[("👑 ADM", "a:home")]])
+                            [[("💳 Taxa de ativação", "a:fee")],
+                             [("👑 ADM", "a:home")]])
+        if state == "admin_proc_fee":
+            value = 0 if ctx.text.strip() in ("0", "0,00", "0.00") \
+                else parse_money(ctx.text)
+            if value is None:
+                return ctx.show("Valor inválido. Envie ex.: 1,60 ou 0 para não cobrar")
+            db.set("processing_fee_cents", value)
+            db.clear_session("master", 0, ctx.user_id)
+            return ctx.show(
+                f"✅ Taxa de processamento atualizada para {money(value)}.\n\n"
+                + (f"O próximo Pix de ativação cobra "
+                   f"{money(self.fee_cents())} + {money(value)} = "
+                   f"<b>{money(self.fee_cents() + value)}</b>, com a taxa "
+                   "mostrada só na tela do Pix."
+                   if value else
+                   "O Pix de ativação volta a cobrar só a taxa, sem linha "
+                   "de processamento."),
+                [[("💳 Taxa de ativação", "a:fee")], [("👑 ADM", "a:home")]])
         if state == "admin_trial":
             try:
                 minutes = int(re.sub(r"\D", "", ctx.text) or 0)
