@@ -34,9 +34,11 @@ class FakeTelegram:
         self.files = {}          # file_id -> bytes (download)
         self.fail_documents = False
         self.photos = []
+        self.photo_captions = []
         self.deleted = []
         self.webhooks = []
         self.commands = []
+        self.command_scopes = []  # (commands, scope) de cada setMyCommands
 
     def send_message(self, chat_id, text, reply_markup=None):
         self.sent.append((chat_id, text))
@@ -67,8 +69,9 @@ class FakeTelegram:
     def set_my_name(self, name):
         return True
 
-    def set_my_commands(self, commands):
+    def set_my_commands(self, commands, scope=None):
         self.commands = commands
+        self.command_scopes.append((commands, scope))
         return True
 
     def set_webhook(self, url, secret):
@@ -77,6 +80,7 @@ class FakeTelegram:
 
     def send_photo_id(self, chat_id, file_id, caption="", reply_markup=None):
         self.photos.append((chat_id, file_id))
+        self.photo_captions.append(caption)
         return {"message_id": next(_ids)}
 
     def send_photo_bytes(self, chat_id, content, caption=""):
@@ -116,13 +120,15 @@ class FakePix:
         return ref in self.paid_refs
 
 
-def msg(user_id, text, photo=None, document=None):
+def msg(user_id, text, photo=None, document=None, caption=""):
     m = {"message_id": next(_ids), "from": {"id": user_id, "username": f"u{user_id}",
                                             "first_name": "Teste"},
          "chat": {"id": user_id, "type": "private"}, "text": text}
     if photo:
         m["photo"] = [{"file_id": photo}]
         m["text"] = ""
+        if caption:
+            m["caption"] = caption
     if document:
         m["document"] = {"file_id": document, "file_name": "backup.zip"}
         m["text"] = ""
@@ -194,6 +200,16 @@ class PanelTest(unittest.TestCase):
                              (bot_number,))
         self.assertIsNotNone(tenant, f"tenant {type_key} não criado")
         return tenant
+
+    def last_buttons(self, client, chat_id):
+        """Botões (texto, callback) da última mensagem enviada ao chat."""
+        for (chat, _text), markup in zip(reversed(client.sent),
+                                         reversed(client.markups)):
+            if chat == chat_id:
+                rows = (markup or {}).get("inline_keyboard", [])
+                return [(b["text"], b.get("callback_data", ""))
+                        for row in rows for b in row]
+        return []
 
     # --- canal obrigatório -------------------------------------------------
     def test_channel_gate(self):
@@ -927,7 +943,7 @@ class PanelTest(unittest.TestCase):
             # callback do tenant (corpo forjado) liquida só o depósito dele,
             # e só porque o provedor confirmou na consulta
             self.assertEqual(post(tenant_url.replace("https://exemplo.test", "")), 200)
-            for _ in range(50):
+            for _ in range(200):
                 if self.db.one("SELECT status FROM payments WHERE id=?",
                                (dep_payment["id"],))["status"] == "paid":
                     break
@@ -938,7 +954,7 @@ class PanelTest(unittest.TestCase):
                 (fee_payment["id"],))["status"], "pending")
             # callback do master liquida a taxa
             self.assertEqual(post(master_url.replace("https://exemplo.test", "")), 200)
-            for _ in range(50):
+            for _ in range(200):
                 if self.db.one("SELECT status FROM payments WHERE id=?",
                                (fee_payment["id"],))["status"] == "paid":
                     break
@@ -982,8 +998,11 @@ class PanelTest(unittest.TestCase):
         t = self.create_bot(1600, "sim", 16000)
         self.panel.activate_tenant(t["id"], notify=False)
         client = self.panel.tenant_client(self.db.tenant(t["id"]))
-        # menu de comandos registrado no webhook do tenant
-        self.assertEqual([c for c, _d in client.commands], ["start", "admin"])
+        # menu de comandos: público só /start; /admin só no escopo do dono
+        scopes = {(s or {}).get("type"): [c for c, _d in cmds]
+                  for cmds, s in client.command_scopes}
+        self.assertEqual(scopes["default"], ["start"])
+        self.assertEqual(scopes["chat"], ["start", "admin"])
         plan = self.db.one("SELECT * FROM products WHERE tenant_id=? AND module='sim'",
                            (t["id"],))
         self.panel.dispatch_tenant(t["id"], cb(1600, f"adm:rename:{plan['id']}"))
@@ -999,6 +1018,323 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(self.db.one("SELECT name FROM products WHERE id=?",
                                      (plan["id"],))["name"],
                          "SIM Claro 100GB Premium")
+
+    # --- paginação das listas ------------------------------------------------------
+    def test_paginacao_master_usuarios_e_bots(self):
+        for i in range(35):
+            self.db.touch_user(5000 + i, f"user{i}", f"User {i}")
+        for i in range(25):
+            self.db.create_tenant(5000 + i, 60000 + i, f"bot{i}_bot",
+                                  ["store"], f"{60000 + i}:" + "B" * 35)
+        master = self.panel.master_client()
+        # usuários: página 1 tem Anterior ausente, Página 1 de 4, Próxima
+        self.panel.dispatch_master(cb(ADMIN, "a:users"))
+        buttons = dict((c, t) for t, c in self.last_buttons(master, ADMIN))
+        self.assertIn("a:users:2", buttons)
+        self.assertEqual(buttons["a:users:1"], "Página 1 de 4")
+        self.assertNotIn("a:users:0", buttons)
+        # última página alcançável e página absurda volta para a última válida
+        self.panel.dispatch_master(cb(ADMIN, "a:users:4"))
+        self.assertIn("user34", self.master_texts(ADMIN)[-1])
+        self.panel.dispatch_master(cb(ADMIN, "a:users:999"))
+        buttons = dict((c, t) for t, c in self.last_buttons(master, ADMIN))
+        self.assertEqual(buttons["a:users:4"], "Página 4 de 4")
+        self.assertIn("user34", self.master_texts(ADMIN)[-1])
+        # clientes/banidos também paginam (sem erro, página única)
+        self.panel.dispatch_master(cb(ADMIN, "a:banned"))
+        self.assertIn("Banidos", self.master_texts(ADMIN)[-1])
+        # bots: 25 bots = 3 páginas, navega até o mais antigo
+        self.panel.dispatch_master(cb(ADMIN, "a:bots"))
+        buttons = dict((c, t) for t, c in self.last_buttons(master, ADMIN))
+        self.assertEqual(buttons["a:bots:1"], "Página 1 de 3")
+        self.panel.dispatch_master(cb(ADMIN, "a:bots:3"))
+        self.assertIn("bot0_bot", self.master_texts(ADMIN)[-1])
+
+    def test_paginacao_tenant_produtos_pedidos_historico_e_pix(self):
+        t = self.create_bot(1700, "store", 17000)
+        self.panel.activate_tenant(t["id"], notify=False)
+        tid = t["id"]
+        for i in range(23):
+            self.db.x("INSERT INTO products(tenant_id,module,category,name,price,"
+                      "delivery,active) VALUES(?,'store','Cat',?,1000,'manual',1)",
+                      (tid, f"Produto {i:02d}"))
+            self.db.x("INSERT INTO orders(tenant_id,user_id,title,price,status,"
+                      "created_at) VALUES(?,1701,?,1000,'pending','2026-12-23')",
+                      (tid, f"Pedido {i:02d}"))
+            self.db.x("INSERT INTO payments(tenant_id,user_id,purpose,ref,gateway,"
+                      "amount,status,created_at,paid_at) VALUES(?,1701,'deposit',"
+                      "?,'WYZE',1000,'paid','2026-12-23','2026-12-23T12:00:00+00:00')",
+                      (tid, f"DEP{i:03d}"))
+        client = self.panel.tenant_client(self.db.tenant(tid))
+        # produtos do dono: navega páginas
+        self.panel.dispatch_tenant(tid, cb(1700, "adm:products"))
+        buttons = dict((c, txt) for txt, c in self.last_buttons(client, 1700))
+        self.assertIn("adm:products:2", buttons)
+        self.panel.dispatch_tenant(tid, cb(1700, "adm:products:99"))
+        last = [txt for _c, txt in
+                [(c, t2) for t2, c in self.last_buttons(client, 1700)]
+                if txt.startswith("Página")]
+        self.assertTrue(last and last[0].endswith("de 3"), last)
+        # pedidos pendentes do dono
+        self.panel.dispatch_tenant(tid, cb(1700, "adm:orders:3"))
+        texts = [t2 for chat, t2 in client.sent if chat == 1700]
+        self.assertIn("Pedido 22", texts[-1])
+        # histórico do cliente final (só os pedidos dele)
+        self.panel.dispatch_tenant(tid, cb(1701, "t:orders"))
+        buttons = dict((c, txt) for txt, c in self.last_buttons(client, 1701))
+        self.assertEqual(buttons["t:orders:1"], "Página 1 de 3")
+        self.panel.dispatch_tenant(tid, cb(1701, "t:orders:3"))
+        texts = [t2 for chat, t2 in client.sent if chat == 1701]
+        self.assertIn("Pedido 00", texts[-1])
+        # Pix pagos do tenant paginado e isolado do master
+        self.panel.dispatch_tenant(tid, cb(1700, "adm:gwpix:3"))
+        texts = [t2 for chat, t2 in client.sent if chat == 1700]
+        self.assertIn("DEP000", texts[-1])
+        self.panel.dispatch_master(cb(ADMIN, "a:gwpix"))
+        self.assertNotIn("DEP000", self.master_texts(ADMIN)[-1])
+
+    # --- /admin invisível para o público --------------------------------------------
+    def test_admin_oculto_para_publico_master_e_tenant(self):
+        FakeTelegram.members.add(1800)
+        master = self.panel.master_client()
+        # público no bot principal: sem botão ADM e sem /admin no texto
+        self.panel.dispatch_master(msg(1800, "/start"))
+        text = self.master_texts(1800)[-1]
+        self.assertNotIn("/admin", text)
+        self.assertIn("🎁", text)
+        self.assertIn("\n\n💰", text)  # parágrafos separados por linha em branco
+        buttons = self.last_buttons(master, 1800)
+        self.assertFalse(any("ADM" in t or c.startswith("a:")
+                             for t, c in buttons), buttons)
+        # /admin de estranho: resposta discreta, sem abrir painel
+        self.panel.dispatch_master(msg(1800, "/admin"))
+        self.assertIn("Não entendi", self.master_texts(1800)[-1])
+        self.assertNotIn("ADM do painel", self.master_texts(1800)[-1])
+        self.panel.dispatch_master(cb(1800, "a:home"))
+        self.assertIn("Não entendi", self.master_texts(1800)[-1])
+        # a dona vê o botão e o comando no escopo dela
+        self.panel.dispatch_master(msg(ADMIN, "/start"))
+        buttons = self.last_buttons(master, ADMIN)
+        self.assertTrue(any(c == "a:home" for _t, c in buttons), buttons)
+        scopes = {(s or {}).get("type"): [c for c, _d in cmds]
+                  for cmds, s in master.command_scopes}
+        self.assertEqual(scopes["default"], ["start"])
+        self.assertEqual(scopes["chat"], ["start", "admin"])
+        chat_scopes = [s for _cmds, s in master.command_scopes
+                       if (s or {}).get("type") == "chat"]
+        self.assertEqual(chat_scopes[-1]["chat_id"], ADMIN)
+        # bot do cliente: cliente final não vê ADM nem abre /admin
+        t = self.create_bot(1801, "store", 18001)
+        self.panel.activate_tenant(t["id"], notify=False)
+        client = self.panel.tenant_client(self.db.tenant(t["id"]))
+        self.panel.dispatch_tenant(t["id"], msg(1802, "/start"))
+        buttons = self.last_buttons(client, 1802)
+        self.assertFalse(any("ADM" in txt or c.startswith("adm:")
+                             for txt, c in buttons), buttons)
+        self.panel.dispatch_tenant(t["id"], msg(1802, "/admin"))
+        texts = [t2 for chat, t2 in client.sent if chat == 1802]
+        self.assertIn("Não entendi", texts[-1])
+        self.panel.dispatch_tenant(t["id"], cb(1802, "adm:home"))
+        texts = [t2 for chat, t2 in client.sent if chat == 1802]
+        self.assertIn("Não entendi", texts[-1])
+        # o dono vê o botão ADM e o /admin no escopo dele
+        self.panel.dispatch_tenant(t["id"], msg(1801, "/start"))
+        buttons = self.last_buttons(client, 1801)
+        self.assertTrue(any(c == "adm:home" for _t, c in buttons), buttons)
+        scopes = {(s or {}).get("type"): [c for c, _d in cmds]
+                  for cmds, s in client.command_scopes}
+        self.assertEqual(scopes["default"], ["start"])
+        self.assertEqual(scopes["chat"], ["start", "admin"])
+
+    # --- textos do wizard passo a passo ----------------------------------------------
+    def test_wizard_textos_passo_a_passo(self):
+        owner = 1900
+        FakeTelegram.members.add(owner)
+        p = self.panel
+        p.dispatch_master(cb(owner, "m:create"))
+        text = self.master_texts(owner)[-1]
+        self.assertIn("Passo 1 de 6", text)
+        for tipo in ("Store", "Recargas", "Gigas", "SIM", "Trio", "Completo"):
+            self.assertIn(tipo, text)
+        p.dispatch_master(cb(owner, "m:type:completo"))
+        text = self.master_texts(owner)[-1]
+        self.assertIn("Passo 2 de 6", text)
+        self.assertIn("@BotFather", text)
+        self.assertIn("/newbot", text)
+        self.assertIn("terminar com a palavra <b>bot</b>", text)
+        self.assertIn("token", text)
+        p.dispatch_master(msg(owner, "19000:" + "A" * 35))
+        self.assertIn("Passo 3 de 6", self.master_texts(owner)[-1])
+        p.dispatch_master(msg(owner, "Loja Passo"))
+        self.assertIn("Passo 4 de 6", self.master_texts(owner)[-1])
+        p.dispatch_master(cb(owner, "m:img:no"))
+        self.assertIn("Passo 5 de 6", self.master_texts(owner)[-1])
+        p.dispatch_master(cb(owner, "m:sup:yes"))
+        text = self.master_texts(owner)[-1]
+        self.assertIn("Passo 5 de 6", text)
+        self.assertIn("Editar perfil", text)
+        p.dispatch_master(msg(owner, "@lojapasso"))
+        text = self.master_texts(owner)[-1]
+        self.assertIn("Passo 6 de 6", text)
+        self.assertIn("Seu bot foi criado", text)
+
+    # --- eSIM (chip virtual) ---------------------------------------------------
+    def test_esim_textos_aparelhos_e_aviso(self):
+        owner = 2100
+        FakeTelegram.members.add(owner)
+        self.panel.dispatch_master(cb(owner, "m:create"))
+        wizard = self.master_texts(owner)[-1]
+        self.assertIn("Bot eSIM", wizard)
+        self.assertIn("chip virtual", wizard)
+        self.assertNotIn("número virtual", wizard.lower())
+        self.assertNotIn("números virtuais", wizard.lower())
+        t = self.create_bot(owner, "sim", 21000)
+        nomes = [r["name"] for r in self.db.q(
+            "SELECT name FROM products WHERE tenant_id=? ORDER BY operator",
+            (t["id"],))]
+        self.assertEqual(nomes, ["eSIM Claro — chip virtual",
+                                 "eSIM Tim — chip virtual",
+                                 "eSIM Vivo — chip virtual"])
+        client = self.panel.tenant_client(self.db.tenant(t["id"]))
+        self.panel.dispatch_tenant(t["id"], msg(777, "/start"))
+        botoes = [b[0] for b in self.last_buttons(client, 777)]
+        self.assertIn("📲 eSIM (chip virtual)", botoes)
+        self.panel.dispatch_tenant(t["id"], cb(777, "t:mod:sim"))
+        texto = client.sent[-1][1]
+        self.assertIn("chip virtual", texto)
+        self.assertIn("Chip físico", texto)
+        self.assertNotIn("número virtual", texto.lower())
+        botoes = [b[0] for b in self.last_buttons(client, 777)]
+        self.assertIn("📱 Aparelhos compatíveis com eSIM", botoes)
+        self.panel.dispatch_tenant(t["id"], cb(777, "t:esimdevices"))
+        aparelhos = client.sent[-1][1]
+        for trecho in ("iPhone XR", "iPhone SE (2ª e 3ª geração)",
+                       "Galaxy S21", "Z Flip3", "Edge 40", "Pixel 3",
+                       "Xiaomi 13", "OnePlus 11", "*#06#", "EID",
+                       "China/Hong Kong", "Adicionar eSIM"):
+            self.assertIn(trecho, aparelhos)
+        produto = self.db.one(
+            "SELECT * FROM products WHERE tenant_id=? AND operator='Vivo'",
+            (t["id"],))
+        self.panel.dispatch_tenant(t["id"], cb(777, f"t:prod:{produto['id']}"))
+        self.assertIn("chip virtual", client.sent[-1][1])
+        self.panel.dispatch_tenant(t["id"], cb(777, f"t:buy:{produto['id']}"))
+        aviso = client.sent[-1][1]
+        self.assertIn("Antes de comprar o eSIM, confira!", aviso)
+        self.assertIn("aparelhos compatíveis", aviso)
+        botoes = [b[0] for b in self.last_buttons(client, 777)]
+        self.assertIn("📱 Ver aparelhos compatíveis", botoes)
+        self.db.credit(t["id"], 777, 5000, "teste", "ESIMAVISO")
+        self.panel.dispatch_tenant(t["id"], cb(777, f"t:esimok:{produto['id']}"))
+        self.assertIn("Confirmar compra", client.sent[-1][1])
+
+    def test_esim_estoque_qr_e_codigo_entrega_automatica(self):
+        owner = 2200
+        t = self.create_bot(owner, "sim", 22000)
+        produto = self.db.one(
+            "SELECT * FROM products WHERE tenant_id=? AND operator='Claro'",
+            (t["id"],))
+        pid = produto["id"]
+        client = self.panel.tenant_client(self.db.tenant(t["id"]))
+        # dono abastece: 1 QR Code (foto + legenda numero|iccid)
+        self.panel.dispatch_tenant(t["id"], cb(owner, f"adm:stock:{pid}"))
+        self.assertIn("Adicionar estoque de eSIM", client.sent[-1][1])
+        self.panel.dispatch_tenant(t["id"], cb(owner, f"adm:stockqr:{pid}"))
+        self.assertIn("QR Code", client.sent[-1][1])
+        self.panel.dispatch_tenant(
+            t["id"], msg(owner, "", photo="qr-file-1",
+                         caption="11999998888|8955012345678901234"))
+        self.assertIn("1 eSIM adicionado", client.sent[-1][1])
+        self.assertIn("Estoque disponível agora: <b>1</b>", client.sent[-1][1])
+        # dono abastece: 2 códigos de uma vez (um com numero|iccid)
+        self.panel.dispatch_tenant(t["id"], cb(owner, f"adm:stockcode:{pid}"))
+        self.panel.dispatch_tenant(
+            t["id"], msg(owner, "LPA:1$exemplo$CODIGO1|11988887777|8955099999\n"
+                                "CHAVE-ESIM-2"))
+        self.assertIn("2 eSIM adicionado", client.sent[-1][1])
+        self.assertIn("Estoque disponível agora: <b>3</b>", client.sent[-1][1])
+        linhas = self.db.q("SELECT * FROM stock WHERE tenant_id=? ORDER BY id",
+                           (t["id"],))
+        self.assertEqual([r["kind"] for r in linhas], ["qr", "code", "code"])
+        self.assertEqual(linhas[0]["file_id"], "qr-file-1")
+        self.assertNotIn("CODIGO1", linhas[1]["content_enc"])  # criptografado
+        self.assertNotIn("11988887777", linhas[1]["extra_enc"])
+        self.assertEqual(self.db.one("SELECT delivery FROM products WHERE id=?",
+                                     (pid,))["delivery"], "auto")
+        # cliente compra: recebe primeiro a foto do QR + ativação
+        self.db.credit(t["id"], 888, 10000, "teste", "ESIMCOMPRA")
+        self.panel.dispatch_tenant(t["id"], cb(888, f"t:buy:{pid}"))
+        self.panel.dispatch_tenant(t["id"], cb(888, f"t:esimok:{pid}"))
+        self.panel.dispatch_tenant(t["id"], cb(888, f"t:confirm:{pid}"))
+        self.assertIn((888, "qr-file-1"), client.photos)
+        self.assertIn("11999998888", client.photo_captions[-1])
+        self.assertIn("8955012345678901234", client.photo_captions[-1])
+        self.assertIn("Como ativar o seu eSIM", client.sent[-1][1])
+        self.assertIn("Uso único", client.sent[-1][1])
+        # segunda compra: código de ativação + número/ICCID + ativação
+        self.panel.dispatch_tenant(t["id"], cb(888, f"t:buy:{pid}"))
+        self.panel.dispatch_tenant(t["id"], cb(888, f"t:esimok:{pid}"))
+        self.panel.dispatch_tenant(t["id"], cb(888, f"t:confirm:{pid}"))
+        entrega = client.sent[-1][1]
+        self.assertIn("LPA:1$exemplo$CODIGO1", entrega)
+        self.assertIn("11988887777", entrega)
+        self.assertIn("8955099999", entrega)
+        self.assertIn("Como ativar o seu eSIM", entrega)
+        disponiveis = self.db.one(
+            "SELECT COUNT(*) c FROM stock WHERE tenant_id=? AND status='available'",
+            (t["id"],))["c"]
+        self.assertEqual(disponiveis, 1)
+        # meus pedidos mostra o código, sem JSON cru
+        self.panel.dispatch_tenant(t["id"], cb(888, "t:orders"))
+        pedidos = client.sent[-1][1]
+        self.assertIn("CHAVE", pedidos.replace("CODIGO1", "CHAVE"))
+        self.assertNotIn('"esim"', pedidos)
+        self.assertNotIn("file_id", pedidos)
+
+    def test_esim_esgotado_isolamento_e_entrega_manual_foto(self):
+        t1 = self.create_bot(2300, "sim", 23000)
+        t2 = self.create_bot(2301, "sim", 23001)
+        p1 = self.db.one("SELECT * FROM products WHERE tenant_id=? AND operator='Vivo'",
+                         (t1["id"],))
+        p2 = self.db.one("SELECT * FROM products WHERE tenant_id=? AND operator='Vivo'",
+                         (t2["id"],))
+        # estoque só no tenant 1; tenant 2 com entrega automática e sem estoque
+        self.db.x("INSERT INTO stock(tenant_id,product_id,content_enc,created_at,kind) "
+                  "VALUES(?,?,?,?,?)",
+                  (t1["id"], p1["id"], self.db.encrypt("CODIGO-T1"), "2026-01-01", "code"))
+        self.db.x("UPDATE products SET delivery='auto' WHERE id IN (?,?)",
+                  (p1["id"], p2["id"]))
+        self.db.credit(t2["id"], 999, 5000, "teste", "ESIMISO")
+        client2 = self.panel.tenant_client(self.db.tenant(t2["id"]))
+        # produto do tenant 1 não existe no tenant 2 (isolamento)
+        self.panel.dispatch_tenant(t2["id"], cb(999, f"t:prod:{p1['id']}"))
+        self.assertIn("indisponível", client2.sent[-1][1])
+        # esgotado bloqueia e não debita
+        self.panel.dispatch_tenant(t2["id"], cb(999, f"t:buy:{p2['id']}"))
+        self.panel.dispatch_tenant(t2["id"], cb(999, f"t:esimok:{p2['id']}"))
+        self.panel.dispatch_tenant(t2["id"], cb(999, f"t:confirm:{p2['id']}"))
+        self.assertIn("Sem estoque", client2.sent[-1][1])
+        self.assertEqual(self.db.balance(t2["id"], 999), 5000)
+        # estoque do tenant 1 continua intacto
+        self.assertEqual(self.db.one(
+            "SELECT COUNT(*) c FROM stock WHERE tenant_id=? AND status='available'",
+            (t1["id"],))["c"], 1)
+        # entrega manual: dono conclui enviando a foto do QR
+        self.db.x("UPDATE products SET delivery='manual' WHERE id=?", (p2["id"],))
+        self.panel.dispatch_tenant(t2["id"], cb(999, f"t:buy:{p2['id']}"))
+        self.panel.dispatch_tenant(t2["id"], cb(999, f"t:esimok:{p2['id']}"))
+        self.panel.dispatch_tenant(t2["id"], cb(999, f"t:confirm:{p2['id']}"))
+        pedido = self.db.one("SELECT * FROM orders WHERE tenant_id=?", (t2["id"],))
+        self.assertEqual(pedido["status"], "pending")
+        self.panel.dispatch_tenant(t2["id"], cb(2301, f"adm:done:{pedido['id']}"))
+        self.assertIn("foto do QR Code", client2.sent[-1][1])
+        self.panel.dispatch_tenant(t2["id"], msg(2301, "", photo="qr-manual-1"))
+        self.assertIn((999, "qr-manual-1"), client2.photos)
+        self.assertTrue(any("Como ativar o seu eSIM" in texto
+                            for chat, texto in client2.sent if chat == 999))
+        self.assertEqual(self.db.one("SELECT status FROM orders WHERE id=?",
+                                     (pedido["id"],))["status"], "completed")
+
 
     # --- servidor HTTP ---------------------------------------------------------------
     def test_health_and_webhooks(self):

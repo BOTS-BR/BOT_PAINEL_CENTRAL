@@ -33,6 +33,7 @@ class Panel(GatewayMixin, MasterMixin, TenantMixin):
         self._clients = {}
         self._master_username = None
         self._pending_restore = {}  # admin_id -> bytes aguardando confirmação
+        self._command_scopes_done = set()  # escopos de comandos já aplicados
 
     def now(self):
         dt = self.clock()
@@ -83,33 +84,66 @@ class Panel(GatewayMixin, MasterMixin, TenantMixin):
             self.db.set("master_webhook_secret", secret)
         return secret
 
-    # --- webhooks ------------------------------------------------------------
-    def register_webhooks(self):
-        if not self.public_url:
+    # --- menu de comandos (/admin só para o dono) ------------------------------
+    def apply_commands(self, client, owner_id, start_desc, admin_desc):
+        """Público só vê /start; o dono/admin vê /start + /admin.
+
+        O escopo padrão vale para todo mundo; o escopo de chat específico
+        (chat_id do dono) sobrescreve só na conversa dele. Assim o /admin
+        não aparece no menu de nenhum cliente final.
+        """
+        client.set_my_commands([("start", start_desc)],
+                               scope={"type": "default"})
+        if owner_id:
+            client.set_my_commands(
+                [("start", start_desc), ("admin", admin_desc)],
+                scope={"type": "chat", "chat_id": int(owner_id)})
+
+    def ensure_owner_commands(self, key, client, owner_id, start_desc, admin_desc):
+        """Aplica os escopos uma vez por processo (bots já criados também).
+
+        Chamado quando o dono/admin interage: se o bot foi criado antes
+        desta regra (ou o serviço reiniciou), o menu dele é corrigido na
+        primeira conversa, sem custo nas seguintes.
+        """
+        if key in self._command_scopes_done:
             return
         try:
-            self.master_client().set_my_commands(
-                [("start", "Menu principal"), ("admin", "ADM do painel (dona)")])
+            self.apply_commands(client, owner_id, start_desc, admin_desc)
+        except Exception:
+            return  # tenta de novo na próxima interação
+        self._command_scopes_done.add(key)
+
+    # --- webhooks ------------------------------------------------------------
+    def register_webhooks(self):
+        try:
+            self.apply_commands(self.master_client(), self.master_admin_id,
+                                "Menu principal", "ADM do painel")
+            self._command_scopes_done.add("master")
         except Exception:
             pass
-        try:
-            self.master_client().set_webhook(
-                f"{self.public_url}/webhook/master/{self.master_secret()}",
-                self.master_secret())
-        except TelegramError as exc:
-            log.warning("webhook master: %s", exc)
+        if self.public_url:
+            try:
+                self.master_client().set_webhook(
+                    f"{self.public_url}/webhook/master/{self.master_secret()}",
+                    self.master_secret())
+            except TelegramError as exc:
+                log.warning("webhook master: %s", exc)
         for tenant in self.db.q(
                 "SELECT * FROM tenants WHERE status NOT IN ('revoked','deleted')"):
             self.register_tenant_webhook(tenant)
 
     def register_tenant_webhook(self, tenant):
-        if not self.public_url or not tenant:
+        if not tenant:
             return
         try:
-            self.tenant_client(tenant).set_my_commands(
-                [("start", "Abrir a loja"), ("admin", "ADM da loja (dono)")])
+            self.apply_commands(self.tenant_client(tenant), tenant["owner_id"],
+                                "Abrir a loja", "ADM da loja")
+            self._command_scopes_done.add(f"tenant:{tenant['id']}")
         except Exception:
             pass
+        if not self.public_url:
+            return
         try:
             self.tenant_client(tenant).set_webhook(
                 f"{self.public_url}/webhook/tenant/{tenant['id']}/{tenant['webhook_secret']}",

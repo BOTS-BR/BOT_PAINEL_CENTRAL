@@ -26,7 +26,8 @@ from datetime import timezone
 from zoneinfo import ZoneInfo
 
 from . import pix
-from .common import esc, money, parse_iso
+from .common import (PAGE_SIZE, esc, money, page_window, pagination_rows,
+                     parse_iso, parse_page)
 
 log = logging.getLogger("painel.gateways")
 
@@ -199,10 +200,13 @@ class GatewayMixin:
                       "<b>sua</b> conta — o dinheiro cai direto para você.")
         ctx.show(
             "💳 <b>PAGAMENTOS E GATEWAYS</b>\n\n"
-            f"Ativo: <b>{esc(active_name)}</b>\n"
+            f"Ativo: <b>{esc(active_name)}</b>\n\n"
             f"{scope_text}\n\n"
-            "✅ ativo • 🔑 configurado • ⚪ não configurado\n"
-            "Toque em um gateway para ver credenciais, webhook e ativar.",
+            "━━━━━━━━━━━━━━━\n\n"
+            "✅ ativo\n\n"
+            "🔑 configurado\n\n"
+            "⚪ não configurado\n\n"
+            "Toque em um gateway para ver as credenciais, o webhook e ativar.",
             rows)
 
     def gateway_detail(self, ctx, scope, gateway, notice=""):
@@ -288,13 +292,14 @@ class GatewayMixin:
         text = ((notice + "\n\n") if notice else "") + (
             f"🔗 <b>CONFIGURAR WEBHOOK • {esc(name)}</b>\n\n"
             f"{url_text}\n\n"
-            "1. Copie a URL.\n"
-            "2. No painel oficial do gateway, abra Webhooks/Notificações e "
-            "cadastre a URL HTTPS.\n"
-            "3. Selecione eventos de pagamento/cobrança confirmada.\n"
-            "4. Se houver segredo de assinatura, copie-o para o campo "
-            "correspondente.\n"
-            "5. Faça um teste de baixo valor.\n\n"
+            "1️⃣ Copie a URL acima.\n\n"
+            "2️⃣ No painel oficial do gateway, abra "
+            "<b>Webhooks/Notificações</b> e cadastre a URL HTTPS.\n\n"
+            "3️⃣ Selecione os eventos de pagamento/cobrança confirmada.\n\n"
+            "4️⃣ Se houver segredo de assinatura, copie-o para o campo "
+            "correspondente.\n\n"
+            "5️⃣ Faça um teste de baixo valor para confirmar.\n\n"
+            "━━━━━━━━━━━━━━━\n\n"
             f"{scope_text}\n\n"
             "🔒 <b>Segurança:</b> o aviso do gateway só faz o bot "
             "<b>consultar a API do provedor</b> com as suas credenciais e "
@@ -305,37 +310,42 @@ class GatewayMixin:
             "funcionando do mesmo jeito.")
         ctx.show(text, rows)
 
-    def gateway_paid_list(self, ctx, scope):
+    def gateway_paid_list(self, ctx, scope, page=1):
         p = self._gw_prefix(scope)
         if scope == 0:
-            payments = self.db.q(
-                "SELECT p.*, t.username AS target_username FROM payments p "
-                "LEFT JOIN tenants t ON t.id=p.target_tenant_id "
-                "WHERE p.purpose='activation' AND p.status='paid' "
-                "ORDER BY p.paid_at DESC, p.id DESC LIMIT 15")
+            where, args = "p.purpose='activation' AND p.status='paid'", ()
             title = "💸 <b>Pix pagos — taxas de ativação</b>"
             empty = "Nenhuma taxa paga ainda."
         else:
-            payments = self.db.q(
-                "SELECT p.*, NULL AS target_username FROM payments p "
-                "WHERE p.purpose='deposit' AND p.tenant_id=? AND p.status='paid' "
-                "ORDER BY p.paid_at DESC, p.id DESC LIMIT 15", (scope,))
+            where = "p.purpose='deposit' AND p.tenant_id=? AND p.status='paid'"
+            args = (scope,)
             title = "💸 <b>Pix pagos — depósitos da sua loja</b>"
             empty = "Nenhum depósito Pix confirmado ainda."
-        lines = [title + "\n"]
+        total = self.db.one(
+            f"SELECT COUNT(*) c FROM payments p WHERE {where}", args)["c"]
+        page, pages, offset = page_window(total, page)
+        payments = self.db.q(
+            "SELECT p.*, t.username AS target_username FROM payments p "
+            "LEFT JOIN tenants t ON t.id=p.target_tenant_id "
+            f"WHERE {where} ORDER BY p.paid_at DESC, p.id DESC "
+            "LIMIT ? OFFSET ?", args + (PAGE_SIZE, offset))
+        lines = [title]
         for pay in payments:
             when = parse_iso(pay["paid_at"])
             when_text = (when.astimezone(ZoneInfo("America/Sao_Paulo"))
                          .strftime("%d/%m/%Y %H:%M") if when else "-")
             gateway = pix.GATEWAYS.get(pay["gateway"], (pay["gateway"] or "-",))[0]
-            extra = (f" • @{esc(pay['target_username'])}"
+            extra = (f"\n\nBot: @{esc(pay['target_username'])}"
                      if pay["target_username"] else "")
-            lines.append(f"✅ <b>{money(pay['amount'])}</b> • {when_text} • "
-                         f"{esc(gateway)}{extra}\n"
-                         f"   ref <code>{esc(pay['ref'])}</code>")
+            lines.append(f"✅ <b>{money(pay['amount'])}</b>\n\n"
+                         f"Data: {when_text}\n\n"
+                         f"Gateway: {esc(gateway)}{extra}\n\n"
+                         f"Referência: <code>{esc(pay['ref'])}</code>")
         if not payments:
             lines.append(empty)
-        ctx.show("\n".join(lines), [[("⬅️ Gateways", f"{p}gateway")]])
+        rows = pagination_rows(page, pages, f"{p}gwpix")
+        rows.append([("⬅️ Gateways", f"{p}gateway")])
+        ctx.show("\n\n━━━━━━━━━━━━━━━\n\n".join(lines), rows)
 
     # --- ações (callbacks) ---------------------------------------------------
     def handle_gateway_callback(self, ctx, scope, cb):
@@ -344,8 +354,8 @@ class GatewayMixin:
         if cb == f"{p}gateway":
             self.gateway_panel(ctx, scope)
             return True
-        if cb == f"{p}gwpix":
-            self.gateway_paid_list(ctx, scope)
+        if cb == f"{p}gwpix" or cb.startswith(f"{p}gwpix:"):
+            self.gateway_paid_list(ctx, scope, parse_page(cb.split(":"), 2))
             return True
         parts = cb.split(":")
         # master: a:gw:... (3+ partes) | tenant: adm:gw:... (3+ partes)

@@ -13,6 +13,48 @@ def esc(text):
     return html.escape(str(text or ""))
 
 
+# --- paginação de listas ---------------------------------------------------
+PAGE_SIZE = 10
+
+
+def page_window(total, page, per_page=PAGE_SIZE):
+    """(página válida, total de páginas, offset) para uma lista.
+
+    Página fora do intervalo (0, negativa ou além da última) volta para a
+    última página válida — nunca mostra lista vazia por engano de navegação.
+    """
+    pages = max(1, -(-int(total) // per_page))
+    try:
+        page = int(page)
+    except (TypeError, ValueError):
+        page = 1
+    page = min(max(1, page), pages)
+    return page, pages, (page - 1) * per_page
+
+
+def pagination_rows(page, pages, prefix):
+    """Botões ⬅️ Anterior / Página X de Y / Próxima ➡️ (só se houver >1)."""
+    if pages <= 1:
+        return []
+    row = []
+    if page > 1:
+        row.append(("⬅️ Anterior", f"{prefix}:{page - 1}"))
+    row.append((f"Página {page} de {pages}", f"{prefix}:{page}"))
+    if page < pages:
+        row.append(("Próxima ➡️", f"{prefix}:{page + 1}"))
+    return [row]
+
+
+def parse_page(parts, index):
+    """Página de um callback já dividido por ':' (1 se ausente/inválida)."""
+    if len(parts) > index:
+        try:
+            return max(1, int(parts[index]))
+        except ValueError:
+            return 1
+    return 1
+
+
 @dataclass
 class Ctx:
     panel: object
@@ -67,7 +109,7 @@ def parse_update(panel, client, update, tenant=None):
         panel=panel, client=client, user_id=int(user["id"]),
         chat_id=int((msg.get("chat") or {}).get("id") or user["id"]),
         username=user.get("username") or "", first_name=user.get("first_name") or "",
-        text=(msg.get("text") or "").strip(),
+        text=(msg.get("text") or msg.get("caption") or "").strip(),
         callback=cb.get("data") or "", callback_id=cb.get("id") or "",
         message_id=int(msg.get("message_id") or 0), photo_file_id=photo,
         document_file_id=document.get("file_id", ""),

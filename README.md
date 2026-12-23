@@ -30,15 +30,15 @@ Cada bot de cliente é montado combinando módulos:
 | **Store** | Loja de telas/streaming/assinaturas, com estoque e entrega **manual ou automática** |
 | **Recargas** | Recarga de celular (Vivo, Claro, Tim etc.), sem estoque — o cliente final informa o número |
 | **Gigas** | Venda de pacotes de dados/gigas |
-| **SIM** | Números virtuais, com operadoras e nome/valor personalizáveis |
+| **eSIM** | Chip virtual (eSIM) Vivo, Claro e Tim — linha de verdade sem cartão físico, ativada por QR Code ou código; nome/valor personalizáveis, estoque de QR Codes/códigos e lista de aparelhos compatíveis no bot |
 
 Combinações prontas oferecidas na criação, por exemplo:
 
 - só **Store**
 - só **Recargas**
 - só **Gigas**
-- só **SIM**
-- **trio**: Recargas + Gigas + SIM
+- só **eSIM**
+- **trio**: Recargas + Gigas + eSIM
 - **completo**: os quatro módulos juntos
 
 ---
@@ -78,7 +78,7 @@ Combinações prontas oferecidas na criação, por exemplo:
    - instruções para criar o bot no **@BotFather** (o username precisa
      terminar em `bot`);
    - colar o **token** do bot criado;
-   - escolher o **tipo** do bot (store/recarga/gigas/sim e combinações);
+   - escolher o **tipo** do bot (store/recarga/gigas/eSIM e combinações);
    - informar o **nome de vendas** do bot;
    - enviar uma **imagem** opcional (usada como boas-vindas do bot — veja
      as limitações abaixo);
@@ -237,6 +237,36 @@ do master nem a de outros clientes. A rota antiga compartilhada
 
 ---
 
+## Paginação, menu de comandos e textos
+
+- **Paginação em todas as listas grandes** (10 itens por página, com
+  botões **⬅️ Anterior / Página X de Y / Próxima ➡️**): no ADM da dona,
+  Usuários, Clientes, Banidos e Bots; no bot do cliente, Produtos,
+  Pedidos pendentes, Tickets e o histórico **Meus pedidos** do cliente
+  final; e **Pix pagos** nos dois painéis de gateways. Também **Meus
+  bots** no bot principal. Página fora do intervalo volta para a última
+  página válida. Os callbacks antigos (sem número de página) continuam
+  funcionando e abrem a primeira página.
+- **`/admin` invisível para o público.** O menu de comandos é registrado
+  com escopos do Telegram (`setMyCommands`): o escopo padrão, que todo
+  mundo vê, tem só **`/start`**; o escopo de chat específico do dono
+  (bot do cliente) ou da dona (bot principal) tem `/start` + `/admin`.
+  O botão **👑 ADM** também só aparece para o dono/admin, e `/admin`
+  digitado por um estranho recebe uma resposta discreta, sem abrir
+  painel nenhum. Os escopos são aplicados ao registrar o webhook/conectar
+  o bot e, para bots já criados, na primeira interação do dono depois de
+  cada reinício do serviço.
+- **Textos espaçados e explicativos.** Boas-vindas do bot principal
+  explicando a plataforma (escolher tipo → criar no BotFather → colar
+  token → teste grátis → taxa única permanente), wizard de criação em
+  **6 passos numerados** (tipo, BotFather/token, nome de vendas, imagem,
+  suporte, resumo), e menus da loja/carteira/Pix/ADM com parágrafos
+  curtos separados por linha em branco. O PDF de instruções traz o mesmo
+  passo a passo de criação. Valores de taxa e tempo de teste são sempre
+  lidos das configurações, nunca fixos no texto.
+
+---
+
 ## Deploy na Railway (passo a passo)
 
 ### 1. Criar o repositório no GitHub
@@ -365,3 +395,31 @@ painel-central-bots/
 ├── .env.example       # modelo das variáveis de ambiente
 └── README.md          # este arquivo
 ```
+
+
+## Módulo eSIM (chip virtual)
+
+O módulo interno `sim` é o **eSIM**: venda de chip virtual das
+operadoras Vivo, Claro e Tim. Não é número temporário — é uma linha
+de verdade, igual à do chip físico, mas integrada ao aparelho e
+ativada por **QR Code** ou **código de ativação**.
+
+- **Aparelhos compatíveis:** botão "📱 Aparelhos compatíveis com eSIM"
+  no bot do cliente (iPhone XR em diante, Galaxy S21 em diante,
+  Motorola Edge 40 em diante etc.), com o passo a passo para conferir
+  no aparelho (Ajustes/Configurações ou `*#06#` → EID) e avisos
+  (modelos China/Hong Kong, aparelho bloqueado). Antes de comprar,
+  o cliente vê o aviso de compatibilidade e confirma.
+- **Estoque do dono** (`/admin` → produto eSIM → Adicionar estoque eSIM):
+  - 📷 **QR Code:** o dono envia a foto/imagem do QR (um por vez),
+    com legenda opcional `numero|iccid`; guarda o `file_id`.
+  - 🔑 **Código de ativação:** um código por linha (vários de uma vez),
+    formato opcional `codigo|numero|iccid`; código e extras ficam
+    criptografados como os demais estoques.
+  - Adicionar estoque ativa a entrega automática; sem estoque, a
+    compra é bloqueada. A entrega manual continua possível (o dono
+    envia a foto do QR ou o código ao concluir o pedido).
+- **Entrega automática:** o cliente recebe a foto do QR Code ou o
+  código, número da linha/ICCID quando cadastrados, instruções de
+  ativação iPhone/Android e aviso de uso único. O item sai do estoque
+  e tudo é isolado por tenant.

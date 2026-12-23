@@ -7,7 +7,9 @@ from zoneinfo import ZoneInfo
 from . import backup as backup_module
 from . import pix
 from .catalog import BOT_TYPES, MODULES, modules_label, seed_catalog
-from .common import esc, iso_of, money, new_ref, now_iso, parse_iso, qr_png
+from .common import (PAGE_SIZE, esc, iso_of, money, new_ref, now_iso,
+                     page_window, pagination_rows, parse_iso, parse_page,
+                     qr_png)
 from .db import (DEFAULT_REMINDER_INTERVAL_HOURS, FIRST_REMINDER_DELAY_HOURS,
                  TRIAL_MINUTES)
 from .telegram import TelegramError, kb
@@ -64,6 +66,11 @@ class MasterMixin:
             ctx.client.answer_callback(ctx.callback_id)
         user = db.user(ctx.user_id)
         is_admin = ctx.user_id == self.master_admin_id
+        if is_admin:
+            # /admin só aparece no menu da dona (escopo de chat dela)
+            self.ensure_owner_commands("master", ctx.client,
+                                       self.master_admin_id,
+                                       "Menu principal", "ADM do painel")
         if user and user["banned"] and not is_admin:
             ctx.show("🚫 Seu acesso a este painel foi banido. Fale com o suporte.")
             return
@@ -78,6 +85,11 @@ class MasterMixin:
             return self._receive_restore(ctx)
         ctx.data = data
         cb, text = ctx.callback, ctx.text
+        if not is_admin and (text.startswith("/admin") or cb.startswith("a:")):
+            # comando/botão administrativo não existe para o público
+            return ctx.show("Não entendi esse comando. 😊\n\n"
+                            "Toque em uma das opções do menu para continuar.",
+                            [[("🏠 Menu principal", "m:home")]])
         if cb == "m:home" or text.startswith("/start"):
             db.clear_session("master", 0, ctx.user_id)
             return self._master_home(ctx)
@@ -85,8 +97,8 @@ class MasterMixin:
             return self._choose_type(ctx)
         if cb.startswith("m:type:"):
             return self._wizard_instructions(ctx, cb.split(":")[2])
-        if cb == "m:mybots":
-            return self._my_bots(ctx)
+        if cb == "m:mybots" or cb.startswith("m:mybots:"):
+            return self._my_bots(ctx, parse_page(cb.split(":"), 2))
         if cb.startswith("m:pay:"):
             return self._pay_fee(ctx, int(cb.split(":")[2]))
         if cb.startswith("m:checkpay:"):
@@ -97,14 +109,25 @@ class MasterMixin:
             return self._give_up(ctx, int(cb.split(":")[2]))
         if cb == "m:img:yes":
             db.set_session("master", 0, ctx.user_id, "await_image", data)
-            return ctx.show("🖼️ Envie agora a imagem do seu bot (como foto).")
+            return ctx.show(
+                "🖼️ <b>Passo 4 de 6 — Imagem do bot</b>\n\n"
+                "Envie agora a imagem do seu bot, como foto aqui nesta conversa.\n\n"
+                "Ela aparece na tela de boas-vindas que seus clientes veem ao "
+                "abrir o bot.\n\n"
+                "💡 Dica: use a logo da sua loja, bem nítida.")
         if cb == "m:img:no":
             return self._ask_support(ctx, data)
         if cb == "m:sup:yes":
             db.set_session("master", 0, ctx.user_id, "await_support", data)
-            return ctx.show("💬 Envie o @username de suporte (ex.: @minhaloja).\n"
-                            "Se você ainda não tem username: Telegram → Configurações → "
-                            "Editar perfil → Nome de usuário.")
+            return ctx.show(
+                "💬 <b>Passo 5 de 6 — Suporte</b>\n\n"
+                "Envie o seu @username de suporte.\n\n"
+                "Exemplo: <code>@minhaloja</code>\n\n"
+                "Ainda não tem username? É rapidinho:\n\n"
+                "1️⃣ Abra as <b>Configurações</b> do Telegram.\n\n"
+                "2️⃣ Toque em <b>Editar perfil</b>.\n\n"
+                "3️⃣ Em <b>Nome de usuário</b>, crie o seu e salve.\n\n"
+                "4️⃣ Volte aqui e envie o @username criado.")
         if cb == "m:sup:no":
             return self._finish_wizard(ctx, data)
         if is_admin and (cb.startswith("a:") or text.startswith("/admin")):
@@ -131,9 +154,13 @@ class MasterMixin:
         if self.channel_url():
             rows.append([("📣 Entrar no canal", "url:" + self.channel_url())])
         rows.append([("✅ Já entrei, verificar", "m:home")])
-        ctx.show("📣 <b>Verificação obrigatória</b>\n\nPara usar este painel você precisa "
-                 "estar no nosso canal de notificações. Entre no canal e toque em "
-                 "<b>Já entrei, verificar</b>.", rows)
+        ctx.show("📣 <b>Verificação obrigatória</b>\n\n"
+                 "Para usar este painel, você precisa estar no nosso canal de "
+                 "notificações.\n\n"
+                 "É lá que avisamos novidades e confirmações importantes.\n\n"
+                 "1️⃣ Toque em <b>Entrar no canal</b>.\n\n"
+                 "2️⃣ Entre no canal.\n\n"
+                 "3️⃣ Volte aqui e toque em <b>Já entrei, verificar</b>.", rows)
 
     def _notify_new_user(self, ctx):
         """Post no canal na PRIMEIRA vez que o usuário passa na verificação.
@@ -175,26 +202,52 @@ class MasterMixin:
             rows.append([("👑 ADM do painel", "a:home")])
         ctx.show(
             "🦁 <b>Painel de Bots</b>\n\n"
-            "Crie seu próprio bot de vendas em minutos, sem servidor e sem código.\n\n"
-            f"🎁 Ao criar, você ganha <b>{TRIAL_MINUTES} minutos de teste grátis</b> com "
-            "acesso total ao seu bot (vender, /admin, personalizar tudo).\n"
-            f"💰 Depois, taxa única de ativação: <b>{fee}</b> — pagou uma vez, é "
-            "<b>permanente</b>, sem mensalidade, nunca mais paga.\n"
-            "🤖 Você pode criar quantos bots quiser; cada um paga a sua taxa.\n\n"
-            "Escolha uma opção:", rows)
+            "Bem-vindo(a)! Aqui você cria o seu próprio bot de vendas no "
+            "Telegram em minutos.\n\n"
+            "Sem servidor, sem código e sem complicação: a gente cuida de "
+            "toda a parte técnica para você.\n\n"
+            "━━━━━━━━━━━━━━━\n\n"
+            "<b>Como funciona</b>\n\n"
+            "1️⃣ Você escolhe o tipo do bot: loja, recargas, gigas, eSIM ou "
+            "tudo junto.\n\n"
+            "2️⃣ Cria o bot no @BotFather seguindo o passo a passo daqui.\n\n"
+            "3️⃣ Cola o token aqui e o seu bot já entra no ar.\n\n"
+            f"🎁 Você ganha <b>{TRIAL_MINUTES} minutos de teste grátis</b> com "
+            "acesso total: pode vender, personalizar e configurar tudo.\n\n"
+            f"💰 Gostou? A ativação é uma <b>taxa única de {fee}</b>.\n\n"
+            "Pagou uma vez, é <b>permanente</b>: sem mensalidade e nunca "
+            "mais paga.\n\n"
+            "🤖 E pode criar quantos bots quiser — cada um paga a sua taxa.\n\n"
+            "━━━━━━━━━━━━━━━\n\n"
+            "Escolha uma opção para começar:", rows)
 
     # --- wizard -----------------------------------------------------------
     def _choose_type(self, ctx):
         rows = [[(label, f"m:type:{key}")] for key, (_, label) in BOT_TYPES.items()]
         rows.append([("⬅️ Voltar", "m:home")])
-        ctx.show("🤖 <b>Qual tipo de bot você quer?</b>\n\n"
-                 "🛍️ <b>Store</b>: telas, streaming, assinaturas — qualquer produto com "
-                 "estoque, entrega automática ou manual.\n"
-                 "📱 <b>Recargas</b>: crédito Vivo, Claro e Tim, sem estoque.\n"
-                 "🌐 <b>Gigas</b>: pacotes de internet Vivo, Claro e Tim.\n"
-                 "📲 <b>SIM</b>: números virtuais, nome e valor personalizáveis.\n"
-                 "🔥 <b>Trio</b>: recargas + gigas + SIM.\n"
-                 "👑 <b>Completo</b>: os quatro juntos.", rows)
+        ctx.show(
+            "🤖 <b>Passo 1 de 6 — Qual tipo de bot você quer?</b>\n\n"
+            "Escolha o tipo que combina com o que você vende:\n\n"
+            "🛍️ <b>Bot Store</b>\n"
+            "Para vender telas, streaming, assinaturas e qualquer produto "
+            "com estoque.\n"
+            "A entrega pode ser automática ou manual.\n\n"
+            "📱 <b>Bot de Recargas</b>\n"
+            "Para vender crédito de celular Vivo, Claro e Tim.\n"
+            "Não precisa de estoque: o cliente informa o número.\n\n"
+            "🌐 <b>Bot de Gigas</b>\n"
+            "Para vender pacotes de internet Vivo, Claro e Tim.\n\n"
+            "📲 <b>Bot eSIM</b>\n"
+            "Para vender eSIM (chip virtual) Vivo, Claro e Tim.\n"
+            "O cliente ativa escaneando um QR Code ou digitando o "
+            "código, sem chip físico.\n"
+            "Você personaliza o nome e o valor de cada opção e "
+            "abastece o estoque com QR Codes ou códigos.\n\n"
+            "🔥 <b>Trio</b>\n"
+            "Recargas + Gigas + eSIM, os três juntos no mesmo bot.\n\n"
+            "👑 <b>Completo</b>\n"
+            "Todos os módulos juntos: Store + Recargas + Gigas + eSIM.\n\n"
+            "Toque em uma opção para continuar:", rows)
 
     def _wizard_instructions(self, ctx, type_key):
         if type_key not in BOT_TYPES:
@@ -203,14 +256,27 @@ class MasterMixin:
         self.db.set_session("master", 0, ctx.user_id, "await_token",
                             {"type": type_key, "modules": modules})
         ctx.show(
-            f"{label}\n\n<b>Passo a passo para criar seu bot no BotFather:</b>\n\n"
-            "1️⃣ Abra o @BotFather no Telegram e envie <b>/newbot</b>.\n"
-            "2️⃣ Ele pede o <b>nome do negócio</b> (ex.: Minha Loja Store).\n"
-            "3️⃣ Depois pede o <b>nome de usuário</b> do bot — precisa terminar com "
-            "<b>bot</b> (ex.: MinhaLojaBot ou minha_loja_bot).\n"
-            "4️⃣ O BotFather responde com o <b>token</b> (um código comprido com dois-pontos).\n"
-            "5️⃣ Copie o token e <b>cole aqui nesta conversa</b>.\n\n"
-            "🔐 O token fica criptografado e a sua mensagem é apagada na hora.",
+            f"{label}\n\n"
+            "<b>Passo 2 de 6 — Criar o seu bot no BotFather</b>\n\n"
+            "Agora você vai criar o bot no Telegram. É grátis e leva menos "
+            "de 1 minuto:\n\n"
+            "1️⃣ Abra o <b>@BotFather</b> no Telegram.\n"
+            "Ele é o bot oficial do Telegram para criar bots.\n\n"
+            "2️⃣ Envie o comando <b>/newbot</b> para ele.\n\n"
+            "3️⃣ Ele vai pedir o <b>nome do negócio</b>.\n"
+            "É o nome que aparece para os clientes.\n"
+            "Exemplo: <code>Minha Loja Store</code>\n\n"
+            "4️⃣ Depois ele pede o <b>nome de usuário</b> do bot.\n"
+            "Precisa terminar com a palavra <b>bot</b>.\n"
+            "Exemplos: <code>MinhaLojaBot</code> ou <code>minha_loja_bot</code>\n\n"
+            "5️⃣ O BotFather responde com o <b>token</b> do bot.\n"
+            "É um código comprido, com números, dois-pontos e letras.\n\n"
+            "6️⃣ Copie esse token e <b>cole aqui nesta conversa</b>.\n\n"
+            "━━━━━━━━━━━━━━━\n\n"
+            "🔐 <b>Segurança:</b> o token é a chave do seu bot.\n\n"
+            "Aqui ele fica criptografado, e a sua mensagem com o token é "
+            "apagada na hora.\n\n"
+            "Nunca envie o token para outras pessoas.",
             [[("⬅️ Voltar", "m:create")]])
 
     def _master_text(self, ctx, state, data):
@@ -230,10 +296,16 @@ class MasterMixin:
             except TelegramError:
                 pass
             db.set_session("master", 0, ctx.user_id, "await_image_choice", data)
-            return ctx.show(f"✅ Nome definido: <b>{esc(name)}</b>\n\n"
-                            "Quer enviar uma imagem para o seu bot?",
-                            [[("🖼️ Sim, enviar imagem", "m:img:yes")],
-                             [("➡️ Não, continuar", "m:img:no")]])
+            return ctx.show(
+                f"✅ Nome definido: <b>{esc(name)}</b>\n\n"
+                "━━━━━━━━━━━━━━━\n\n"
+                "🖼️ <b>Passo 4 de 6 — Imagem do bot</b>\n\n"
+                "Quer enviar uma imagem para o seu bot?\n\n"
+                "Ela aparece na tela de boas-vindas que seus clientes veem "
+                "ao abrir o bot — ótimo para colocar a logo da sua loja.\n\n"
+                "Se não quiser agora, é só continuar.",
+                [[("🖼️ Sim, enviar imagem", "m:img:yes")],
+                 [("➡️ Não, continuar", "m:img:no")]])
         if state == "await_support":
             username = text.strip().lstrip("@")
             if not re.fullmatch(r"[A-Za-z0-9_]{5,32}", username):
@@ -281,24 +353,34 @@ class MasterMixin:
         data["tenant_id"] = tenant_id
         db.set_session("master", 0, ctx.user_id, "await_sales_name", data)
         self.register_tenant_webhook(db.tenant(tenant_id))
-        trial_text = (f"🎁 Seu <b>teste grátis de {TRIAL_MINUTES} minutos</b> já começou "
-                      f"(vai até às {self.fmt_brt(trial_expires)}): acesso total ao bot, "
-                      "pode vender e personalizar tudo. Termine esta configuração "
-                      "rapidinho para aproveitar!\n\n" if not gave_up_before else
-                      "🔒 Este bot já usou o teste grátis antes: ele fica travado até "
-                      "pagar a taxa única permanente.\n\n")
-        ctx.show(f"✅ Bot <b>@{esc(me.get('username'))}</b> conectado!\n\n" + trial_text +
-                 "Qual nome você quer colocar no seu bot de vendas? "
-                 "(é o nome que seus clientes vão ver)")
+        trial_text = (f"🎁 Seu <b>teste grátis de {TRIAL_MINUTES} minutos</b> já "
+                      f"começou e vai até às <b>{self.fmt_brt(trial_expires)}</b>.\n\n"
+                      "Você já tem acesso total ao bot: pode vender e "
+                      "personalizar tudo.\n\n"
+                      "Termine esta configuração rapidinho para aproveitar "
+                      "cada minuto!\n\n" if not gave_up_before else
+                      "🔒 Este bot já usou o teste grátis antes.\n\n"
+                      "Ele fica travado até pagar a taxa única permanente.\n\n")
+        ctx.show(f"✅ Bot <b>@{esc(me.get('username'))}</b> conectado!\n\n"
+                 + trial_text +
+                 "━━━━━━━━━━━━━━━\n\n"
+                 "✏️ <b>Passo 3 de 6 — Nome de vendas</b>\n\n"
+                 "Qual nome você quer colocar no seu bot de vendas?\n\n"
+                 "É o nome que os seus clientes vão ver ao abrir o bot.\n\n"
+                 "Exemplo: <code>Minha Loja Store</code>")
 
     def _ask_support(self, ctx, data):
         if data.get("image"):
             self.db.x("UPDATE tenants SET welcome_image=? WHERE id=?",
                       (data["image"], data["tenant_id"]))
         self.db.set_session("master", 0, ctx.user_id, "await_support_choice", data)
-        ctx.show("💬 Quer informar um @username de suporte?\n"
-                 "É para onde seus clientes serão direcionados ao tocar em Suporte. "
-                 "Você também pode adicionar depois no /admin do seu bot.",
+        ctx.show("💬 <b>Passo 5 de 6 — Suporte</b>\n\n"
+                 "Quer informar um @username de suporte?\n\n"
+                 "É para onde os seus clientes são direcionados quando "
+                 "tocam em <b>Suporte</b> no seu bot.\n\n"
+                 "Assim eles falam direto com você quando precisam de ajuda.\n\n"
+                 "Se não quiser agora, pode adicionar depois no painel do "
+                 "seu bot.",
                  [[("💬 Sim, informar suporte", "m:sup:yes")],
                   [("➡️ Não, continuar", "m:sup:no")]])
 
@@ -318,35 +400,51 @@ class MasterMixin:
             remaining = max(1, round((expires - self.now()).total_seconds() / 60))
             status_text = (
                 f"🎁 <b>Teste grátis ativo até às {self.fmt_brt(expires)}</b> "
-                f"(faltam ~{remaining} min): abra seu bot, veja o /start e o /admin, "
-                "personalize e venda à vontade — acesso total!\n\n"
-                f"⏰ Quando o teste acabar, o bot <b>trava por completo</b> até você pagar "
-                f"a taxa única de <b>{fee}</b>. É pagamento <b>único e permanente</b>: "
-                "pagou, nunca mais paga e o bot fica online para sempre.")
+                f"(faltam ~{remaining} min).\n\n"
+                "Abra o seu bot e aproveite: veja a loja como o cliente vê, "
+                "personalize tudo e venda à vontade. Acesso total!\n\n"
+                f"⏰ Quando o teste acabar, o bot <b>trava por completo</b> "
+                f"até você pagar a taxa única de <b>{fee}</b>.\n\n"
+                "É pagamento <b>único e permanente</b>: pagou, nunca mais "
+                "paga e o bot fica online para sempre.")
         else:
             status_text = (
-                f"🔒 O teste grátis já acabou e o bot está <b>travado</b>. Pague a taxa "
-                f"única de <b>{fee}</b> para liberar: é pagamento <b>único e permanente</b>, "
-                "nunca mais paga e o bot fica online para sempre.")
+                "🔒 O teste grátis já acabou e o bot está <b>travado</b>.\n\n"
+                f"Pague a taxa única de <b>{fee}</b> para liberar tudo.\n\n"
+                "É pagamento <b>único e permanente</b>: nunca mais paga e o "
+                "bot fica online para sempre.")
         ctx.show(
-            f"🎉 <b>Seu bot foi criado!</b>\n\n"
-            f"🤖 @{esc(tenant['username'])} — {esc(modules_label(tenant['modules'].split(',')))}\n"
-            f"🔗 https://t.me/{esc(tenant['username'])}\n\n" + status_text,
+            "🎉 <b>Passo 6 de 6 — Seu bot foi criado!</b>\n\n"
+            f"🤖 <b>@{esc(tenant['username'])}</b>\n\n"
+            f"Tipo: {esc(modules_label(tenant['modules'].split(',')))}\n\n"
+            f"🔗 https://t.me/{esc(tenant['username'])}\n\n"
+            "━━━━━━━━━━━━━━━\n\n" + status_text,
             [[(f"💳 Pagar {fee} e ativar para sempre", f"m:pay:{tenant['id']}")],
              [(f"🔗 Abrir @{tenant['username']}", f"url:https://t.me/{tenant['username']}")],
              [("📂 Meus bots", "m:mybots")]])
 
-    def _my_bots(self, ctx):
-        tenants = self.db.tenants_of(ctx.user_id)
-        if not tenants:
-            return ctx.show("Você ainda não tem bots. Toque em Criar meu bot!",
-                            [[("🤖 Criar meu bot", "m:create")], [("⬅️ Voltar", "m:home")]])
-        lines, rows = ["📂 <b>Meus bots</b>\n"], []
+    def _my_bots(self, ctx, page=1):
+        total = self.db.one(
+            "SELECT COUNT(*) c FROM tenants WHERE owner_id=?",
+            (ctx.user_id,))["c"]
+        if not total:
+            return ctx.show("📂 <b>Meus bots</b>\n\n"
+                            "Você ainda não tem nenhum bot.\n\n"
+                            "Toque em <b>Criar meu bot</b> para começar!",
+                            [[("🤖 Criar meu bot", "m:create")],
+                             [("⬅️ Voltar", "m:home")]])
+        page, pages, offset = page_window(total, page)
+        tenants = self.db.q(
+            "SELECT * FROM tenants WHERE owner_id=? ORDER BY id LIMIT ? OFFSET ?",
+            (ctx.user_id, PAGE_SIZE, offset))
+        lines, rows = ["📂 <b>Meus bots</b>"], []
         for t in tenants:
             created = (t["created_at"] or "")[:10]
-            lines.append(f"🤖 <b>@{esc(t['username'])}</b> — {esc(t['sales_name'] or '-')}\n"
-                         f"{esc(modules_label(t['modules'].split(',')))} • "
-                         f"{self.tenant_status_label(t)} • criado em {created}")
+            lines.append(
+                f"🤖 <b>@{esc(t['username'])}</b> — {esc(t['sales_name'] or '-')}\n\n"
+                f"Tipo: {esc(modules_label(t['modules'].split(',')))}\n\n"
+                f"Status: {self.tenant_status_label(t)}\n\n"
+                f"Criado em: {created}")
             if t["status"] == "pending_payment":
                 rows.append([(f"💳 Pagar {money(self.fee_cents())} e ativar @{t['username']}",
                               f"m:pay:{t['id']}")])
@@ -354,9 +452,10 @@ class MasterMixin:
             if t["status"] != "deleted":
                 rows.append([(f"🔗 Abrir @{t['username']}",
                               f"url:https://t.me/{t['username']}")])
+        rows += pagination_rows(page, pages, "m:mybots")
         rows.append([("🤖 Criar outro bot", "m:create")])
         rows.append([("⬅️ Voltar", "m:home")])
-        ctx.show("\n\n".join(lines), rows)
+        ctx.show("\n\n━━━━━━━━━━━━━━━\n\n".join(lines), rows)
 
     # --- pagamento da taxa --------------------------------------------------
     def _pay_fee(self, ctx, tenant_id):
@@ -378,10 +477,14 @@ class MasterMixin:
             return self._create_fee_charge(ctx, data, "")
         self.db.set_session("master", 0, ctx.user_id, "await_payer", data)
         if need == "name_doc":
-            ctx.show("Para gerar o Pix, envie seu <b>nome completo e CPF</b> assim:\n"
-                     "<code>Maria Silva;12345678901</code>")
+            ctx.show("💳 <b>Pagamento da taxa única</b>\n\n"
+                     "Para gerar o Pix, envie o seu <b>nome completo e CPF</b> "
+                     "neste formato:\n\n"
+                     "<code>Maria Silva;12345678901</code>\n\n"
+                     "É só copiar o exemplo e trocar pelos seus dados.")
         else:
-            ctx.show("Para gerar o Pix, envie seu <b>e-mail</b>:")
+            ctx.show("💳 <b>Pagamento da taxa única</b>\n\n"
+                     "Para gerar o Pix, envie o seu <b>e-mail</b>:")
 
     def _create_fee_charge(self, ctx, data, payer_text):
         db = self.db
@@ -421,12 +524,15 @@ class MasterMixin:
                 ctx.client.send_photo_bytes(ctx.chat_id, png, "📷 QR Code do Pix")
             except TelegramError:
                 pass
-        ctx.send(f"💳 <b>Pix de {money(amount)}</b> para ativar @{esc(tenant['username'])} "
-                 "para sempre.\n\n"
-                 "✅ É pagamento <b>único e permanente</b>: pagou, nunca mais paga, sem "
-                 "mensalidade. Seu bot já está online e libera na hora da confirmação.\n\n"
-                 "Pix copia e cola:\n<code>" + esc(copy_paste) + "</code>\n\n"
-                 "Depois de pagar, toque em verificar (a confirmação também é automática).",
+        ctx.send(f"💳 <b>Pix de {money(amount)}</b>\n\n"
+                 f"Ativação permanente do bot @{esc(tenant['username'])}.\n\n"
+                 "✅ É pagamento <b>único e permanente</b>.\n\n"
+                 "Pagou uma vez, nunca mais paga: sem mensalidade.\n\n"
+                 "Seu bot já está online e libera na hora da confirmação.\n\n"
+                 "━━━━━━━━━━━━━━━\n\n"
+                 "<b>Pix copia e cola:</b>\n\n<code>" + esc(copy_paste) + "</code>\n\n"
+                 "Depois de pagar, toque em <b>Já paguei, verificar</b>.\n\n"
+                 "A confirmação também é automática.",
                  [[("✅ Já paguei, verificar", f"m:checkpay:{payment_id}")],
                   [("📂 Meus bots", "m:mybots")]])
 
@@ -596,26 +702,35 @@ class MasterMixin:
             stats = self._stats()
             return ctx.show(
                 "👑 <b>ADM do painel</b>\n\n"
-                f"👥 Usuários: {stats['users']} • 💎 Clientes: {stats['clients']} • "
-                f"🚫 Banidos: {stats['banned']}\n"
-                f"🤖 Bots ativos: {stats['active']} • ⏸️ suspensos: {stats['suspended']} • "
-                f"🎁 em teste: {stats['trial']} • 🔒 travados aguardando: {stats['pending']}\n"
-                f"💰 Arrecadado em taxas: {money(stats['revenue'])}\n"
-                f"💳 Taxa atual: {money(self.fee_cents())} • Canal: {esc(self.channel() or 'não configurado')} • "
-                f"Gateway da taxa: {esc(pix.GATEWAYS[self.master_gateway()][0] if self.master_gateway() else 'não configurado')} • "
-                f"⏰ Lembrete a cada {self.reminder_interval_hours()}h • "
+                f"👥 Usuários: <b>{stats['users']}</b>\n\n"
+                f"💎 Clientes: <b>{stats['clients']}</b>\n\n"
+                f"🚫 Banidos: <b>{stats['banned']}</b>\n\n"
+                "━━━━━━━━━━━━━━━\n\n"
+                f"🤖 Bots ativos: <b>{stats['active']}</b>\n\n"
+                f"⏸️ Bots suspensos: <b>{stats['suspended']}</b>\n\n"
+                f"🎁 Em teste grátis: <b>{stats['trial']}</b>\n\n"
+                f"🔒 Travados aguardando pagamento: <b>{stats['pending']}</b>\n\n"
+                "━━━━━━━━━━━━━━━\n\n"
+                f"💰 Arrecadado em taxas: <b>{money(stats['revenue'])}</b>\n\n"
+                f"💳 Taxa atual: <b>{money(self.fee_cents())}</b>\n\n"
+                f"📣 Canal: {esc(self.channel() or 'não configurado')}\n\n"
+                f"🏦 Gateway da taxa: "
+                f"{esc(pix.GATEWAYS[self.master_gateway()][0] if self.master_gateway() else 'não configurado')}\n\n"
+                f"⏰ Lembrete de pagamento a cada {self.reminder_interval_hours()}h\n\n"
                 f"🗄️ Backup automático: "
-                f"{'ligado às ' + self.backup_auto_time() if self.backup_auto_enabled() else 'desligado'}",
+                f"{'ligado às ' + self.backup_auto_time() if self.backup_auto_enabled() else 'desligado'}\n\n"
+                "Escolha uma opção:",
                 [[("👥 Usuários", "a:users"), ("💎 Clientes", "a:clients")],
                  [("🚫 Banidos", "a:banned"), ("🤖 Bots", "a:bots")],
                  [("💳 Editar taxa", "a:fee"), ("📣 Canal", "a:channel")],
                  [("💳 Pagamentos e gateways", "a:gateway"), ("⏰ Lembretes", "a:reminders")],
                  [("🗄️ Backup geral", "a:backup")],
                  [("⬅️ Voltar", "m:home")]])
-        if cb in ("a:users", "a:clients", "a:banned"):
-            return self._admin_people(ctx, cb.split(":")[1])
-        if cb == "a:bots":
-            return self._admin_bots(ctx)
+        if cb.startswith(("a:users", "a:clients", "a:banned")):
+            parts = cb.split(":")
+            return self._admin_people(ctx, parts[1], parse_page(parts, 2))
+        if cb == "a:bots" or cb.startswith("a:bots:"):
+            return self._admin_bots(ctx, parse_page(cb.split(":"), 2))
         if cb.startswith("a:bot:"):
             return self._admin_bot_detail(ctx, int(cb.split(":")[2]))
         if cb.startswith("a:act:"):
@@ -701,45 +816,62 @@ class MasterMixin:
                          "WHERE purpose='activation' AND status='paid'"),
         }
 
-    def _admin_people(self, ctx, tab):
+    def _admin_people(self, ctx, tab, page=1):
         db = self.db
         if tab == "clients":
-            rows = db.q("SELECT u.* FROM users u WHERE EXISTS (SELECT 1 FROM tenants t "
-                        "WHERE t.owner_id=u.tg_id AND t.status='active') ORDER BY u.tg_id LIMIT 30")
-            title = "💎 <b>Clientes</b> (já pagaram e têm bot ativo)"
+            where = ("EXISTS (SELECT 1 FROM tenants t "
+                     "WHERE t.owner_id=users.tg_id AND t.status='active')")
+            title = "💎 <b>Clientes</b>\n\nJá pagaram e têm bot ativo."
         elif tab == "banned":
-            rows = db.q("SELECT * FROM users WHERE banned=1 ORDER BY tg_id LIMIT 30")
+            where = "banned=1"
             title = "🚫 <b>Banidos</b>"
         else:
-            rows = db.q("SELECT * FROM users ORDER BY tg_id LIMIT 30")
+            tab, where = "users", "1=1"
             title = "👥 <b>Usuários</b>"
-        lines, buttons = [title + "\n"], []
+        total = db.one(f"SELECT COUNT(*) c FROM users WHERE {where}")["c"]
+        page, pages, offset = page_window(total, page)
+        rows = db.q(f"SELECT * FROM users WHERE {where} ORDER BY tg_id "
+                    "LIMIT ? OFFSET ?", (PAGE_SIZE, offset))
+        lines, buttons = [title], []
         for u in rows:
-            bots = db.one("SELECT COUNT(*) c FROM tenants WHERE owner_id=?", (u["tg_id"],))["c"]
-            lines.append(f"• {esc(u['first_name'] or '-')} "
-                         f"(@{esc(u['username'] or '-')}) id {u['tg_id']} • {bots} bot(s)"
-                         + (" • 🚫 banido" if u["banned"] else ""))
+            bots = db.one("SELECT COUNT(*) c FROM tenants WHERE owner_id=?",
+                          (u["tg_id"],))["c"]
+            lines.append(
+                f"👤 <b>{esc(u['first_name'] or '-')}</b> "
+                f"(@{esc(u['username'] or '-')})\n\n"
+                f"ID: {u['tg_id']}\n\n"
+                f"Bots: {bots}"
+                + ("\n\n🚫 Banido" if u["banned"] else ""))
             if u["tg_id"] != self.master_admin_id:
                 action = "unban" if u["banned"] else "ban"
                 label = "✅ Desbanir" if u["banned"] else "🚫 Banir"
-                buttons.append([(f"{label} {u['tg_id']}", f"a:person:{action}:{u['tg_id']}")])
+                buttons.append([(f"{label} {u['tg_id']}",
+                                 f"a:person:{action}:{u['tg_id']}")])
         if not rows:
             lines.append("Ninguém aqui ainda.")
+        buttons += pagination_rows(page, pages, f"a:{tab}")
         buttons.append([("⬅️ ADM", "a:home")])
-        ctx.show("\n".join(lines), buttons)
+        ctx.show("\n\n━━━━━━━━━━━━━━━\n\n".join(lines), buttons)
 
-    def _admin_bots(self, ctx):
-        tenants = self.db.q("SELECT * FROM tenants ORDER BY id DESC LIMIT 30")
-        lines, rows = ["🤖 <b>Bots dos clientes</b>\n"], []
+    def _admin_bots(self, ctx, page=1):
+        total = self.db.one("SELECT COUNT(*) c FROM tenants")["c"]
+        page, pages, offset = page_window(total, page)
+        tenants = self.db.q(
+            "SELECT * FROM tenants ORDER BY id DESC LIMIT ? OFFSET ?",
+            (PAGE_SIZE, offset))
+        lines, rows = ["🤖 <b>Bots dos clientes</b>"], []
         for t in tenants:
-            lines.append(f"#{t['id']} @{esc(t['username'])} • dono {t['owner_id']} • "
-                         f"{self.tenant_status_label(t)}"
-                         + (" • 🚫 banido" if t["banned"] else ""))
+            lines.append(
+                f"🤖 <b>#{t['id']} @{esc(t['username'])}</b>\n\n"
+                f"Dono: {t['owner_id']}\n\n"
+                f"Status: {self.tenant_status_label(t)}"
+                + ("\n\n🚫 Banido" if t["banned"] else ""))
             rows.append([(f"⚙️ #{t['id']} @{t['username']}", f"a:bot:{t['id']}")])
         if not tenants:
             lines.append("Nenhum bot criado ainda.")
+        rows += pagination_rows(page, pages, "a:bots")
         rows.append([("⬅️ ADM", "a:home")])
-        ctx.show("\n".join(lines), rows)
+        ctx.show("\n\n━━━━━━━━━━━━━━━\n\n".join(lines), rows)
 
     def _admin_bot_detail(self, ctx, tenant_id):
         t = self.db.tenant(tenant_id)
@@ -760,17 +892,18 @@ class MasterMixin:
         rows.append([("⬅️ Bots", "a:bots")])
         trial_info = ""
         if t["status"] == "pending_payment" and t["trial_expires_at"]:
-            trial_info = (f"\n🎁 Teste grátis até: "
+            trial_info = (f"\n\n🎁 Teste grátis até: "
                           f"{t['trial_expires_at'][:16].replace('T', ' ')} UTC"
-                          + (f"\n⏰ Próximo lembrete: "
+                          + (f"\n\n⏰ Próximo lembrete: "
                              f"{t['next_reminder_at'][:16].replace('T', ' ')} UTC"
                              if t["next_reminder_at"] else ""))
-        ctx.show(f"🤖 <b>@{esc(t['username'])}</b> (#{t['id']})\n"
-                 f"Nome: {esc(t['sales_name'] or '-')}\n"
-                 f"Tipo: {esc(modules_label(t['modules'].split(',')))}\n"
-                 f"Dono: {t['owner_id']}\nStatus: {self.tenant_status_label(t)}"
-                 + (" • 🚫 banido" if t["banned"] else "") +
-                 f"\nCriado em: {(t['created_at'] or '')[:16].replace('T', ' ')}"
+        ctx.show(f"🤖 <b>@{esc(t['username'])}</b> (#{t['id']})\n\n"
+                 f"Nome: {esc(t['sales_name'] or '-')}\n\n"
+                 f"Tipo: {esc(modules_label(t['modules'].split(',')))}\n\n"
+                 f"Dono: {t['owner_id']}\n\n"
+                 f"Status: {self.tenant_status_label(t)}"
+                 + ("\n\n🚫 Banido" if t["banned"] else "") +
+                 f"\n\nCriado em: {(t['created_at'] or '')[:16].replace('T', ' ')}"
                  + trial_info, rows)
 
     def _admin_bot_action(self, ctx, action, tenant_id):

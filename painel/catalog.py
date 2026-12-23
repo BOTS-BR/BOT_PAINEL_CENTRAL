@@ -4,15 +4,15 @@ MODULES = {
     "store": "🛍️ Store (telas, streaming, assinaturas)",
     "recarga": "📱 Recargas de crédito",
     "gigas": "🌐 Gigas de internet",
-    "sim": "📲 SIM / números virtuais",
+    "sim": "📲 eSIM (chip virtual)",
 }
 
 BOT_TYPES = {
     "store": (["store"], "🛍️ Bot Store"),
     "recarga": (["recarga"], "📱 Bot de Recargas"),
     "gigas": (["gigas"], "🌐 Bot de Gigas"),
-    "sim": (["sim"], "📲 Bot SIM / Números Virtuais"),
-    "trio": (["recarga", "gigas", "sim"], "🔥 Trio: Recargas + Gigas + SIM"),
+    "sim": (["sim"], "📲 Bot eSIM (chip virtual)"),
+    "trio": (["recarga", "gigas", "sim"], "🔥 Trio: Recargas + Gigas + eSIM"),
     "completo": (["store", "recarga", "gigas", "sim"], "👑 Completo: todos os módulos"),
 }
 
@@ -28,8 +28,9 @@ def seed_catalog(db, tenant_id, modules):
     rows = []
     if "store" in modules:
         for cat in ("🎬 Streaming", "🎵 Música", "🎮 Jogos", "🎁 Gift Cards"):
-            rows.append(("store", cat, f"Exemplo {cat.split(' ', 1)[-1]} — edite no /admin",
-                         "Produto de exemplo. Edite nome, preço e adicione estoque no /admin.",
+            rows.append(("store", cat, f"Exemplo {cat.split(' ', 1)[-1]} — edite no painel",
+                         "Produto de exemplo. Edite nome, preço e adicione "
+                         "estoque no painel de controle do seu bot.",
                          1000, "auto", "", "", 0, 0))
     if "recarga" in modules:
         for op in OPERATORS:
@@ -45,9 +46,11 @@ def seed_catalog(db, tenant_id, modules):
                              price, "manual", op, validity, 0, 1))
     if "sim" in modules:
         for op in OPERATORS:
-            rows.append(("sim", op, f"SIM {op} — número virtual",
-                         "Nome e valor personalizáveis no /admin.", 1500, "manual",
-                         op, "30 dias", 0, 1))
+            rows.append(("sim", op, f"eSIM {op} — chip virtual",
+                         "Chip virtual (eSIM) da operadora, ativado por QR Code "
+                         "ou código de ativação. Só funciona em aparelhos "
+                         "compatíveis com eSIM.",
+                         1500, "manual", op, "30 dias", 0, 1))
     for module, cat, name, desc, price, delivery, op, validity, recharge, active in rows:
         db.x("INSERT INTO products(tenant_id,module,category,name,description,price,delivery,"
              "operator,validity,recharge_amount,active) VALUES(?,?,?,?,?,?,?,?,?,?,?)",

@@ -61,7 +61,8 @@ CREATE INDEX IF NOT EXISTS idx_products ON products(tenant_id,module,active);
 CREATE TABLE IF NOT EXISTS stock(
   id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL,
   product_id INTEGER NOT NULL, content_enc TEXT NOT NULL,
-  status TEXT DEFAULT 'available', order_id INTEGER, created_at TEXT);
+  status TEXT DEFAULT 'available', order_id INTEGER, created_at TEXT,
+  kind TEXT DEFAULT 'text', file_id TEXT DEFAULT '', extra_enc TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_stock ON stock(tenant_id,product_id,status);
 CREATE TABLE IF NOT EXISTS orders(
   id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL,
@@ -175,6 +176,20 @@ class DB:
             # quem já existia não gera post retroativo de "usuário novo"
             self.conn.execute(
                 "UPDATE users SET channel_notified_at=created_at")
+        scols = {r[1] for r in self.conn.execute("PRAGMA table_info(stock)")}
+        for col, ddl in (("kind", "TEXT DEFAULT 'text'"),
+                         ("file_id", "TEXT DEFAULT ''"),
+                         ("extra_enc", "TEXT DEFAULT ''")):
+            if scols and col not in scols:
+                self.conn.execute(f"ALTER TABLE stock ADD COLUMN {col} {ddl}")
+        # Correção eSIM: produtos padrão antigos com nome errado
+        self.conn.execute(
+            "UPDATE products SET name='eSIM ' || substr(name, 5) "
+            "WHERE module='sim' AND name LIKE 'SIM %'")
+        self.conn.execute(
+            "UPDATE products SET description="
+            "'Chip virtual (eSIM) da operadora, ativado por QR Code ou código.' "
+            "WHERE module='sim' AND description LIKE '%úmero virtual%'")
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(tenants)")}
         for col in ("trial_expires_at", "trial_warned_at",
                     "last_reminder_at", "next_reminder_at"):

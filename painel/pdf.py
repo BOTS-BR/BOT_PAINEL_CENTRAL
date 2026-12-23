@@ -34,7 +34,7 @@ _NOMES_MODULOS = {
     "store": "Store (loja de produtos e telas)",
     "recarga": "Recargas",
     "gigas": "Gigas (internet)",
-    "sim": "SIM (números virtuais)",
+    "sim": "eSIM (chip virtual)",
 }
 
 _COR_PRINCIPAL = colors.HexColor("#14532d")
@@ -217,22 +217,26 @@ _CONTEUDO = {
         ],
     ),
     "sim": (
-        "Números virtuais (SIM) de várias operadoras, com nome e valor "
-        "definidos por você.",
+        "Venda de eSIM (chip virtual) das operadoras Vivo, Claro e Tim. "
+        "O eSIM é uma linha de verdade, igual à do chip físico, mas sem "
+        "cartão: o cliente ativa escaneando um QR Code ou digitando o "
+        "código de ativação no aparelho. Só funciona em aparelhos "
+        "compatíveis com eSIM.",
         [
-            "No /start, toque em <b>SIM</b> (números virtuais) e escolha a <b>operadora</b>.",
-            "Veja as opções disponíveis, com nome e valor de cada uma, e escolha a sua.",
-            "Pague com o <b>saldo da carteira</b> (deposite via Pix antes, em <b>Carteira</b>).",
-            "Na <b>entrega automática</b>, o número e os dados de acesso são enviados no bot logo após o pagamento.",
-            "Na <b>entrega manual</b>, aguarde o envio pelo bot após a confirmação do pedido.",
-            "Guarde os dados recebidos e consulte a compra quando quiser em <b>Meus pedidos</b>.",
+            "No /start, toque em <b>eSIM (chip virtual)</b> e escolha a <b>operadora</b>: Vivo, Claro ou Tim.",
+            "Antes de comprar, toque em <b>Aparelhos compatíveis com eSIM</b> e confira se o seu aparelho está na lista: iPhone XR, XS, XS Max, SE (2a e 3a geração), 11, 12, 13, 14, 15, 16, 17 e mais novos (iPhone X e anteriores não têm eSIM); Samsung Galaxy S21 em diante, Z Flip3 e Z Fold3 em diante, Note 20 Ultra e A54/A55/A56 em versões selecionadas; Motorola Edge 40 em diante, Razr, Moto G35, G55, G56 5G, G75 e G86 5G; Google Pixel 3 em diante; Xiaomi 13, 14 e 15 (versão global/Brasil); OnePlus 11 em diante.",
+            "Para conferir no aparelho: no iPhone, <b>Ajustes - Celular - Adicionar eSIM</b>; no Android, <b>Configurações - Conexões/Rede - Gerenciador de SIM - Adicionar eSIM</b>. Outra forma é discar <b>*#06#</b> e procurar o código <b>EID</b>. Modelos da China/Hong Kong podem não ter eSIM, e aparelho bloqueado por operadora pode recusar.",
+            "Escolha o eSIM, confirme que o aparelho é compatível e pague com o <b>saldo da carteira</b> (deposite via Pix antes, em <b>Carteira</b>).",
+            "Na <b>entrega automática</b>, você recebe na hora a <b>foto do QR Code</b> ou o <b>código de ativação</b>, com o número da linha e o ICCID quando cadastrados, e as instruções de ativação.",
+            "Para ativar no iPhone: <b>Ajustes - Celular - Adicionar eSIM - Usar QR Code</b> (ou inserir o código manualmente). No Android: <b>Configurações - Conexões/Rede - Gerenciador de SIM - Adicionar eSIM</b> e escaneie o QR Code ou digite o código.",
+            "O QR Code/código é de <b>uso único</b>: não compartilhe. Na <b>entrega manual</b>, aguarde o envio pelo bot após a confirmação do pedido. A compra fica registrada em <b>Meus pedidos</b>.",
         ],
         [
-            "Em <b>/admin</b> → <b>Produtos</b>, as opções SIM já vêm por operadora (Vivo, Claro e Tim).",
-            "Para cada opção, personalize o <b>nome</b> (Renomear) e o <b>valor</b> (Editar preço) do seu jeito.",
-            "Escolha a entrega: <b>automática</b> (cadastre os números/dados em estoque para envio imediato) ou <b>manual</b> (você envia após cada venda).",
-            "Ative ou desative operadoras e opções sem estoque para evitar venda sem entrega.",
-            "Em <b>Pedidos</b>, acompanhe as vendas, faça as entregas manuais e conclua ou cancele quando necessário.",
+            "Em <b>/admin</b> - <b>Produtos</b>, os eSIM já vêm por operadora (Vivo, Claro e Tim). Personalize o <b>nome</b> (Renomear) e o <b>valor</b> (Editar preço) de cada um, ou crie novos em <b>Novo produto</b> usando o módulo <b>esim</b>.",
+            "Para abastecer o estoque, abra o produto e toque em <b>Adicionar estoque eSIM</b>. Você escolhe: <b>QR Code</b> (envie a foto/imagem do QR Code, um por vez, com legenda opcional numero|iccid) ou <b>código de ativação</b> (cole um código por linha, vários de uma vez, no formato codigo|numero|iccid se quiser incluir número e ICCID).",
+            "Ao adicionar estoque, a <b>entrega automática</b> é ativada: na compra, o cliente recebe a foto do QR Code ou o código, com as instruções de ativação. Sem estoque, a compra é bloqueada automaticamente.",
+            "Se preferir <b>entrega manual</b>, não abasteça o estoque: cada venda vira um pedido pendente e, ao concluir, você envia a foto do QR Code ou o código de ativação para o cliente.",
+            "Ative ou desative operadoras e opções sem estoque, e acompanhe as vendas em <b>Pedidos</b>.",
         ],
     ),
 }
@@ -315,13 +319,33 @@ def make_instructions_pdf(modules: list[str], bot_name: str, username: str) -> b
         )
     )
 
+    # Como o bot foi criado (mesmo passo a passo do bot principal)
+    elementos += _secao(
+        estilos,
+        "Como o seu bot foi criado (passo a passo)",
+        "Este é o mesmo passo a passo que você seguiu no bot principal. "
+        "Guarde para quando quiser criar outro bot: cada bot novo segue "
+        "estas mesmas etapas.",
+    )
+    elementos += _itens(
+        estilos,
+        [
+            "<b>Passo 1 - Escolher o tipo do bot:</b> Store (telas, streaming e assinaturas com estoque), Recargas (crédito Vivo, Claro e Tim), Gigas (internet), eSIM (chip virtual Vivo, Claro e Tim), Trio (Recargas + Gigas + eSIM) ou Completo (todos os módulos).",
+            "<b>Passo 2 - Criar o bot no BotFather:</b> abra o @BotFather no Telegram, envie /newbot, informe o nome do negócio e depois o nome de usuário do bot, que precisa terminar com a palavra <b>bot</b> (ex.: MinhaLojaBot). O BotFather responde com o <b>token</b> do bot.",
+            "<b>Passo 3 - Colar o token:</b> copie o token e cole no bot principal. Ele fica criptografado e a mensagem com o token é apagada na hora. Nunca envie o token para outras pessoas: ele é a chave do seu bot.",
+            "<b>Passo 4 - Nome de vendas e imagem:</b> escolha o nome que os clientes veem ao abrir o bot e, se quiser, envie uma imagem (a logo da loja) para a tela de boas-vindas.",
+            "<b>Passo 5 - Suporte:</b> informe o seu @username de suporte, para onde os clientes são direcionados ao tocar em Suporte. Se ainda não tiver username, crie em Configurações do Telegram, Editar perfil, Nome de usuário.",
+            "<b>Passo 6 - Teste grátis e ativação:</b> ao conectar o token, você ganha um teste grátis com acesso total ao bot. Depois, a ativação é uma taxa única e permanente: pagou uma vez, nunca mais paga, sem mensalidade.",
+        ],
+    )
+
     # Primeiros passos
     elementos += _secao(estilos, "Primeiros passos (para o dono do bot)")
     elementos += _itens(
         estilos,
         [
             f"Abra o seu bot no Telegram{(' (' + usuario_exibicao + ')') if usuario_exibicao else ''} e envie <b>/start</b> para ver a loja como o cliente vê.",
-            "Envie <b>/admin</b> para abrir o painel do dono. É lá que você configura tudo; só você tem acesso a ele.",
+            "Envie <b>/admin</b> para abrir o painel do dono. É lá que você configura tudo; só você tem acesso a ele. O comando /admin e o botão ADM só aparecem para você: os seus clientes veem apenas o menu da loja.",
             "<b>Configure o Pix</b> no /admin → <b>Pagamentos e gateways</b> antes de vender: escolha o seu provedor (MisticPay, Mercado Pago ou WyzeCash), cole as credenciais da <b>sua</b> conta e ative. O dinheiro das vendas cai direto na sua conta.",
             "Confira o <b>suporte</b> no /admin: deixe o seu @ de atendimento cadastrado para o cliente conseguir falar com você.",
             "Cadastre os produtos, planos e preços dos módulos contratados (detalhes nas próximas páginas).",
@@ -345,7 +369,7 @@ def make_instructions_pdf(modules: list[str], bot_name: str, username: str) -> b
             "<b>Depositar</b>: gera um Pix para colocar saldo na carteira (veja a seção Carteira e depósito Pix).",
             "<b>Meus pedidos</b>: lista suas compras e pedidos, com o status e a entrega.",
             "<b>Suporte</b>: abre um ticket para falar com você dentro do próprio bot.",
-            "Os botões dos módulos contratados (Store, Recarga, Gigas e/ou SIM), explicados um a um neste guia.",
+            "Os botões dos módulos contratados (Store, Recarga, Gigas e/ou eSIM), explicados um a um neste guia.",
         ],
     )
 
@@ -402,11 +426,11 @@ def make_instructions_pdf(modules: list[str], bot_name: str, username: str) -> b
     )
 
     # Histórico
-    elementos += _secao(estilos, "Meus pedidos e histórico")
+    elementos += _secao(estilos, "Meus pedidos")
     elementos += _itens(
         estilos,
         [
-            "No <b>Histórico</b> do /start, o cliente vê depósitos, compras e pedidos, do mais recente para o mais antigo.",
+            "Em <b>Meus pedidos</b>, no /start, o cliente vê as compras e os pedidos dele, do mais recente para o mais antigo, com botões para passar de página quando há muitos pedidos.",
             "Cada pedido mostra o que foi comprado, o valor, a data e o status (pendente, concluído ou cancelado).",
             "No /admin, você acompanha os <b>pedidos pendentes</b> de todos os módulos e conclui ou cancela cada um.",
             "Pedido pendente por muito tempo costuma ser entrega manual esquecida: confira essa lista todos os dias.",
@@ -418,8 +442,8 @@ def make_instructions_pdf(modules: list[str], bot_name: str, username: str) -> b
     elementos += _itens(
         estilos,
         [
-            "<b>/start</b>: menu do cliente, com os módulos, carteira, histórico e suporte.",
-            "<b>/admin</b>: painel do dono, com configurações, Pix, produtos, planos, estoque, pedidos e tickets. Só você acessa.",
+            "<b>/start</b>: menu do cliente, com os módulos, carteira, meus pedidos e suporte. É o único comando que aparece no menu dos clientes.",
+            "<b>/admin</b>: painel do dono, com configurações, Pix, produtos, planos, estoque, pedidos e tickets. Só você acessa, e ele só aparece no seu menu de comandos.",
         ],
     )
     elementos += _secao(estilos, "Boas práticas")

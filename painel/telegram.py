@@ -91,9 +91,15 @@ class TelegramClient:
     def get_chat_member(self, chat_id, user_id):
         return self.call("getChatMember", chat_id=chat_id, user_id=user_id)
 
-    def set_my_commands(self, commands):
+    def set_my_commands(self, commands, scope=None):
+        """Menu de comandos; scope=None é o padrão (todo mundo).
+
+        Para o /admin aparecer só para o dono, usa-se o escopo de chat
+        específico: {"type": "chat", "chat_id": <id do dono>}.
+        """
         return self.call("setMyCommands", commands=[
-            {"command": c, "description": d} for c, d in commands])
+            {"command": c, "description": d} for c, d in commands],
+            scope=scope)
 
     def set_my_name(self, name):
         return self.call("setMyName", name=name[:64])
