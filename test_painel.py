@@ -8,15 +8,15 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from painel import pix as pix_module
-from painel.app import Panel
-from painel.catalog import BOT_TYPES
-from painel.db import DB
-from painel.pdf import make_instructions_pdf
-from painel.server import serve
-from painel.telegram import TelegramError
+import pix as pix_module
+from app import Panel
+from catalog import BOT_TYPES
+from db import DB
+from pdf import make_instructions_pdf
+from server import serve
+from telegram import TelegramError
 
 ADMIN = 999
 _ids = itertools.count(1)
@@ -662,7 +662,7 @@ class PanelTest(unittest.TestCase):
     def test_backup_manual_zip_restauravel(self):
         import io
         import zipfile
-        from painel import backup as backup_module
+        import backup as backup_module
         t = self.create_bot(1100, "store", 11000)
         self.db.credit(t["id"], 555, 1234, "teste", "BK1")
         self.panel.dispatch_master(cb(ADMIN, "a:backup"))
@@ -697,7 +697,7 @@ class PanelTest(unittest.TestCase):
         import io
         import zipfile
         from cryptography.fernet import Fernet
-        from painel import backup as backup_module
+        import backup as backup_module
         outro = Path(self.tmp.name) / "com-env"
         db2 = DB(outro, Fernet.generate_key().decode())
         self.assertEqual(db2.key_source, "env")
@@ -764,7 +764,7 @@ class PanelTest(unittest.TestCase):
 
     # --- restauração -----------------------------------------------------------------
     def test_restauracao_exige_confirmacao_e_volta_dados(self):
-        from painel import backup as backup_module
+        import backup as backup_module
         t = self.create_bot(1200, "store", 12000)
         self.db.credit(t["id"], 555, 5000, "teste", "RS1")
         _name, content = backup_module.make_backup(self.db, self.now)
@@ -816,7 +816,7 @@ class PanelTest(unittest.TestCase):
     # --- painel de gateways (master) ------------------------------------------
     def test_gateway_panel_master_completo(self):
         import time
-        from painel import gateways as gw_module
+        import gateways as gw_module
         # lista: ativo marcado, configurado/não configurado
         self.panel.dispatch_master(cb(ADMIN, "a:gateway"))
         text = self.master_texts(ADMIN)[-1]

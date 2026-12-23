@@ -25,8 +25,8 @@ import threading
 from datetime import timezone
 from zoneinfo import ZoneInfo
 
-from . import pix
-from .common import (PAGE_SIZE, esc, money, page_window, pagination_rows,
+import pix
+from common import (PAGE_SIZE, esc, money, page_window, pagination_rows,
                      parse_iso, parse_page)
 
 log = logging.getLogger("painel.gateways")

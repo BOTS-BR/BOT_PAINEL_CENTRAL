@@ -7,9 +7,9 @@ import logging
 import os
 import threading
 
-from painel.app import Panel
-from painel.db import DB
-from painel.server import payment_poller, polling_fallback, serve
+from app import Panel
+from db import DB
+from server import payment_poller, polling_fallback, serve
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s %(message)s")

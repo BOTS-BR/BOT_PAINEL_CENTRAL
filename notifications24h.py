@@ -13,10 +13,10 @@ import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from .catalog import BOT_TYPES, modules_label
-from .common import esc, money
-from .db import iso_of, parse_iso
-from .telegram import TelegramError
+from catalog import BOT_TYPES, modules_label
+from common import esc, money
+from db import iso_of, parse_iso
+from telegram import TelegramError
 
 SP_TZ = ZoneInfo("America/Sao_Paulo")
 

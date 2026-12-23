@@ -6,7 +6,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .telegram import TelegramError
+from telegram import TelegramError
 
 log = logging.getLogger("painel.server")
 

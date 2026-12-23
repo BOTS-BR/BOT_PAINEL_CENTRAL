@@ -14,12 +14,12 @@ import secrets
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from .common import (PAGE_SIZE, esc, fmt_phone, money, now_iso, page_window,
+from common import (PAGE_SIZE, esc, fmt_phone, money, now_iso, page_window,
                      pagination_rows, parse_page)
-from .db import parse_money
-from .tenant import WALLET_TITLE, tenant_modules
-from .tenant_admin import MODULE_LABEL, ORDER_LABEL
-from .telegram import TelegramError
+from db import parse_money
+from tenant import WALLET_TITLE, tenant_modules
+from tenant_admin import MODULE_LABEL, ORDER_LABEL
+from telegram import TelegramError
 
 MENU_TOGGLES = [("wallet", "💰 Adicionar saldo"), ("orders", "🧾 Meus pedidos"),
                 ("rules", "📜 Regras"), ("support", "💬 Suporte"),
@@ -967,7 +967,7 @@ class TenantAdmin2Mixin:
                                 [[("⬅️ Pedidos", "adm2:ordersmod")]])
             return self._adm_order_detail(ctx, order["id"])
         if state == "adm2_blockadd":
-            from .common import clean_phone
+            from common import clean_phone
             phone = clean_phone(text)
             if not phone:
                 return ctx.show("Número inválido. Envie com DDD:")

@@ -4,15 +4,15 @@ import re
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from . import backup as backup_module
-from . import pix
-from .catalog import BOT_TYPES, MODULES, modules_label, seed_catalog
-from .common import (PAGE_SIZE, esc, iso_of, money, new_ref, now_iso,
+import backup as backup_module
+import pix
+from catalog import BOT_TYPES, MODULES, modules_label, seed_catalog
+from common import (PAGE_SIZE, esc, iso_of, money, new_ref, now_iso,
                      page_window, pagination_rows, parse_iso, parse_page,
                      qr_png)
-from .db import (DEFAULT_REMINDER_INTERVAL_HOURS, FIRST_REMINDER_DELAY_HOURS,
+from db import (DEFAULT_REMINDER_INTERVAL_HOURS, FIRST_REMINDER_DELAY_HOURS,
                  TRIAL_MINUTES)
-from .telegram import TelegramError, kb
+from telegram import TelegramError, kb
 
 log = logging.getLogger("painel.master")
 TOKEN_RE = re.compile(r"^\d{4,}:[A-Za-z0-9_-]{30,}$")
@@ -805,7 +805,7 @@ class MasterMixin:
         return True
 
     def _notify_activation(self, tenant, channel_post=True):
-        from .pdf import make_instructions_pdf
+        from pdf import make_instructions_pdf
         modules = tenant["modules"].split(",")
         label = modules_label(modules)
         # PDF de instruções para o dono, pelo bot principal
@@ -820,7 +820,7 @@ class MasterMixin:
             pass
         # notificação 2/2 no canal principal (só contratação com taxa paga, mesmo #Pedido)
         if channel_post and self.channel():
-            from .notifications24h import _fmt_sp_datetime, format_bot_paid_text
+            from notifications24h import _fmt_sp_datetime, format_bot_paid_text
             order_num = self.master_order_number_for_tenant(tenant["id"])
             when = _fmt_sp_datetime(self.now())
             self._post_master_channel(
@@ -1634,7 +1634,7 @@ class MasterMixin:
 
 
     def _admin_text(self, ctx, state, data):
-        from .db import parse_money
+        from db import parse_money
         db = self.db
         if state.startswith("admin_n24_"):
             return self._master_n24_text(ctx, state, data)

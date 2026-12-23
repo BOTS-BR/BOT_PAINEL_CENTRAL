@@ -3,17 +3,17 @@ import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from . import pix
-from .common import parse_update
-from .custom_emojis import CustomEmojisMixin
-from .db import parse_iso
-from .gateways import GatewayMixin
-from .master import MasterMixin
-from .notifications24h import MasterNotifications24HMixin
-from .telegram import TelegramClient, TelegramError
-from .tenant import TenantMixin
-from .tenant_admin import TenantAdminMixin
-from .tenant_admin2 import TenantAdmin2Mixin
+import pix
+from common import parse_update
+from custom_emojis import CustomEmojisMixin
+from db import parse_iso
+from gateways import GatewayMixin
+from master import MasterMixin
+from notifications24h import MasterNotifications24HMixin
+from telegram import TelegramClient, TelegramError
+from tenant import TenantMixin
+from tenant_admin import TenantAdminMixin
+from tenant_admin2 import TenantAdmin2Mixin
 
 log = logging.getLogger("painel")
 
@@ -196,7 +196,7 @@ class Panel(GatewayMixin, CustomEmojisMixin, MasterMixin, MasterNotifications24H
             return False
         if not paid:
             return False
-        from .db import now_iso
+        from db import now_iso
         cur = db.x("UPDATE payments SET status='paid', paid_at=? WHERE id=? AND status='pending'",
                    (now_iso(), payment["id"]))
         if cur.rowcount != 1:
@@ -239,7 +239,7 @@ class Panel(GatewayMixin, CustomEmojisMixin, MasterMixin, MasterNotifications24H
                 self.tenant_client(tenant).send_message(
                     payment["user_id"],
                     f"✅ Depósito confirmado! Saldo atual: "
-                    f"<b>{__import__('painel.db', fromlist=['money']).money(db.balance(payment['tenant_id'], payment['user_id'], payment['wallet_module'] or 'store'))}</b>")
+                    f"<b>{__import__('db', fromlist=['money']).money(db.balance(payment['tenant_id'], payment['user_id'], payment['wallet_module'] or 'store'))}</b>")
             except TelegramError:
                 pass
         return True
@@ -277,7 +277,7 @@ class Panel(GatewayMixin, CustomEmojisMixin, MasterMixin, MasterNotifications24H
         """Resumo diário 23h55, backup do tenant 03h e automação de
         pedidos reais (recarga/gigas pendentes), por tenant ativo."""
         from zoneinfo import ZoneInfo
-        from .common import Ctx
+        from common import Ctx
         now = self.now().astimezone(ZoneInfo("America/Sao_Paulo"))
         today = now.date().isoformat()
         for tenant in self.db.q(
@@ -327,7 +327,7 @@ class Panel(GatewayMixin, CustomEmojisMixin, MasterMixin, MasterNotifications24H
 
     def process_announcements(self):
         """Anúncios automáticos dos clientes (canal ou privado opt-in)."""
-        from .db import iso_of, parse_iso
+        from db import iso_of, parse_iso
         now = self.now()
         sent = 0
         for ann in self.db.q(

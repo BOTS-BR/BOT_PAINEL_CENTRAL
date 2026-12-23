@@ -13,8 +13,8 @@ Suporta:
 import json
 import re
 
-from .common import esc
-from .telegram import TelegramError
+from common import esc
+from telegram import TelegramError
 
 # Ícones usados no Bot Principal (menus, botões, ADM e notificações do canal)
 MASTER_EMOJI_ICONS = [
@@ -312,7 +312,7 @@ class CustomEmojisMixin:
                 "💰 Taxa única: <b>R$ 29,90</b>\n"
                 "💎 Status: <b>Ativação permanente</b>"
             )
-            from .telegram import kb
+            from telegram import kb
             self.send_master_decorated(
                 ctx.user_id, sample,
                 kb([[("🚀 Testar botão animado", "a:emojis")]]))

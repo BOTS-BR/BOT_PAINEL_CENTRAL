@@ -2,13 +2,13 @@
 import json
 import re
 
-from . import pix
-from .catalog import MODULES, OPERATORS
-from .common import (PAGE_SIZE, clean_phone, esc, fmt_phone, money, new_ref,
+import pix
+from catalog import MODULES, OPERATORS
+from common import (PAGE_SIZE, clean_phone, esc, fmt_phone, money, new_ref,
                      now_iso, page_window, pagination_rows, parse_page, qr_png)
-from .db import parse_money
-from .esim import ESIM_ACTIVATION, ESIM_DEVICES, ESIM_EXPLAIN
-from .telegram import TelegramError
+from db import parse_money
+from esim import ESIM_ACTIVATION, ESIM_DEVICES, ESIM_EXPLAIN
+from telegram import TelegramError
 
 MODULE_ICON = {"store": "🛍️", "recarga": "📱", "gigas": "🌐", "sim": "📲"}
 MODULE_TITLE = {"store": "🛍️ Loja", "recarga": "📱 Recargas de crédito",
@@ -88,7 +88,7 @@ class TenantMixin:
                      "tenant_id=? AND user_id=?",
                      (now_iso(), tenant["id"], ctx.user_id))
                 try:
-                    from painel.telegram import kb as _kb
+                    from telegram import kb as _kb
                     ctx.client.send_message(
                         tenant["owner_id"],
                         "✅ <b>NOVO USUÁRIO VERIFICADO</b>\n\n"
@@ -351,7 +351,7 @@ class TenantMixin:
             try:
                 ctx.client.send_photo_id(
                     ctx.chat_id, tenant["welcome_image"], text,
-                    __import__("painel.telegram", fromlist=["kb"]).kb(rows))
+                    __import__("telegram", fromlist=["kb"]).kb(rows))
                 sent_home = True
             except TelegramError:
                 pass
@@ -845,7 +845,7 @@ class TenantMixin:
                 + (f"\n\n📱 Destino: {esc(phone)}" if phone else ""))
         self.notify_tenant_channel(tenant, text)
         try:
-            from painel.telegram import kb as _kb
+            from telegram import kb as _kb
             self.tenant_client(tenant).send_message(
                 tenant["owner_id"], text,
                 _kb([[("🧾 Abrir pedido", f"adm:order:{order_id}")]]))
@@ -969,7 +969,7 @@ class TenantMixin:
                     client.send_message(
                         user_id, "\n\n".join(lines)
                         + "\n\n━━━━━━━━━━━━━━━\n\n" + ESIM_ACTIVATION,
-                        __import__("painel.telegram", fromlist=["kb"]).kb(
+                        __import__("telegram", fromlist=["kb"]).kb(
                             [[("🧾 Meus pedidos", "t:orders")],
                              [("🏠 Início", "t:home")]]))
             except TelegramError:
@@ -984,7 +984,7 @@ class TenantMixin:
                 f"🎉 <b>Compra concluída!</b> Pedido #{order_id}\n\n"
                 f"{esc(p['name'])}\n\n🔐 Sua entrega:\n"
                 f"<code>{esc(content)}</code>",
-                __import__("painel.telegram", fromlist=["kb"]).kb(
+                __import__("telegram", fromlist=["kb"]).kb(
                     [[("🧾 Meus pedidos", "t:orders")],
                      [("🏠 Início", "t:home")]]))
         except TelegramError:
@@ -1409,7 +1409,7 @@ class TenantMixin:
                  "respondendo por ela.")
         if banner:
             try:
-                from painel.telegram import kb as _kb
+                from telegram import kb as _kb
                 if banner.startswith("anim:"):
                     ctx.client.send_animation_id(
                         ctx.chat_id, banner[5:], text, _kb(rows))

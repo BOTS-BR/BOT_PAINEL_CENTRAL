@@ -5,8 +5,8 @@ import re
 import secrets
 from dataclasses import dataclass, field
 
-from .db import iso_of, money, now_iso, parse_iso  # noqa: F401  (reexportado)
-from .telegram import TelegramError, kb  # noqa: F401
+from db import iso_of, money, now_iso, parse_iso  # noqa: F401  (reexportado)
+from telegram import TelegramError, kb  # noqa: F401
 
 
 def esc(text):

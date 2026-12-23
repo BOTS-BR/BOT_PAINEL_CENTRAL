@@ -5,13 +5,13 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from painel.app import Panel  # noqa: E402
-from painel.common import Ctx  # noqa: E402
-from painel.db import DB, iso_of  # noqa: E402
+from app import Panel  # noqa: E402
+from common import Ctx  # noqa: E402
+from db import DB, iso_of  # noqa: E402
 
 
 class FakeClient:
@@ -312,8 +312,8 @@ class MasterNotifications24HTest(unittest.TestCase):
         self.assertEqual(self.panel.backup_group_id(), "-100444555666")
 
     def test_custom_emojis_bulk_utf16_decorate_and_fallback(self):
-        from painel.custom_emojis import decorate_html_with_emojis, decorate_markup_with_emojis
-        from painel.telegram import TelegramError
+        from custom_emojis import decorate_html_with_emojis, decorate_markup_with_emojis
+        from telegram import TelegramError
 
         # UTF-16: 🤖 (2 UTF-16 units) + ' ' (1) + 🎉 (2 UTF-16 units)
         self.panel.dispatch_master({

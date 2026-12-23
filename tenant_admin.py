@@ -10,14 +10,14 @@ import re
 import secrets
 from datetime import timedelta
 
-from . import pix
-from .catalog import OPERATORS
-from .common import (PAGE_SIZE, esc, fmt_phone, money, now_iso, page_window,
+import pix
+from catalog import OPERATORS
+from common import (PAGE_SIZE, esc, fmt_phone, money, now_iso, page_window,
                      pagination_rows, parse_page)
-from .db import parse_money
-from .esim import ESIM_ACTIVATION
-from .tenant import MODULE_ICON, MODULE_TITLE
-from .telegram import TelegramError
+from db import parse_money
+from esim import ESIM_ACTIVATION
+from tenant import MODULE_ICON, MODULE_TITLE
+from telegram import TelegramError
 
 MODULE_LABEL = {"store": "Store", "recarga": "Recargas",
                 "gigas": "Gigas", "sim": "eSIM (chip virtual)"}
@@ -264,7 +264,7 @@ class TenantAdminMixin:
             uid = int(parts[2])
             modules = [m for m in ctx.tenant["modules"].split(",") if m]
             if len(modules) > 1:
-                from .tenant import WALLET_TITLE
+                from tenant import WALLET_TITLE
                 rows = [[(WALLET_TITLE[m],
                           f"adm2:balmod:{'add' if add else 'remove'}:"
                           f"{uid}:{m}")] for m in modules]
