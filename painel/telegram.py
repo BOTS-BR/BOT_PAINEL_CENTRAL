@@ -11,13 +11,15 @@ class TelegramError(Exception):
 
 
 def kb(rows):
-    """rows: lista de linhas; cada botão é (texto, callback) ou (texto, url) com 'url:'."""
+    """rows: botões (texto, callback), (texto, 'url:...') ou (texto, 'copy:...')."""
     out = []
     for row in rows:
         line = []
         for text, data in row:
             if isinstance(data, str) and data.startswith("url:"):
                 line.append({"text": text, "url": data[4:]})
+            elif isinstance(data, str) and data.startswith("copy:"):
+                line.append({"text": text, "copy_text": {"text": data[5:]}})
             else:
                 line.append({"text": text, "callback_data": str(data)[:64]})
         out.append(line)
@@ -88,6 +90,10 @@ class TelegramClient:
 
     def get_chat_member(self, chat_id, user_id):
         return self.call("getChatMember", chat_id=chat_id, user_id=user_id)
+
+    def set_my_commands(self, commands):
+        return self.call("setMyCommands", commands=[
+            {"command": c, "description": d} for c, d in commands])
 
     def set_my_name(self, name):
         return self.call("setMyName", name=name[:64])

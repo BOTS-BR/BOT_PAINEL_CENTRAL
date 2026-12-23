@@ -126,8 +126,10 @@ principal:
 - **Editar a taxa** de ativação (valor padrão inicial vem de
   `ACTIVATION_FEE_CENTS`). O valor novo vale também para quem já criou o
   bot e ainda não pagou.
-- **Gateway da taxa** — escolher/configurar Mercado Pago, MisticPay ou
-  WyzeCash para receber a taxa no bot principal.
+- **Pagamentos e gateways** — painel completo dos gateways que recebem a
+  taxa no bot principal (veja a seção Pix): ativo marcado, credenciais
+  mascaradas, configurar/editar/excluir, ver por 30 segundos,
+  ativar/desativar, webhook exclusivo e Pix pagos.
 - **Lembretes** — intervalo (em horas) dos lembretes de pagamento depois
   do fim do teste grátis e do lembrete de 1h (padrão: 24h).
 - **Ativação manual gratuita** — liberar um bot sem pagamento (cortesia,
@@ -176,20 +178,62 @@ tenta de novo); nesse caso, copie o banco direto do volume `/data`.
 
 ---
 
-## Pix
+## Pix — painel de gateways e webhook por cliente
 
-Somente três gateways são suportados:
+Somente três gateways são suportados: **MisticPay**, **Mercado Pago** e
+**WyzeCash**. **Cada cliente configura a própria conta** dentro do bot
+dele — o dinheiro das vendas cai direto na conta dele. A taxa de ativação
+usa os **mesmos três gateways**, na conta da dona configurada no ADM do
+bot principal. Credenciais ficam criptografadas no banco (Fernet).
 
-- **MisticPay**
-- **Mercado Pago**
-- **WyzeCash**
+### Painel "💳 Pagamentos e gateways" (master e cliente, igual)
 
-**Cada cliente configura a própria conta** de pagamento dentro do bot
-dele — o dinheiro das vendas dele cai direto na conta dele. As credenciais
-ficam criptografadas no banco (Fernet). A taxa de ativação do bot
-principal usa os **mesmos três gateways** (Mercado Pago, MisticPay ou
-WyzeCash), na conta configurada pela dona no ADM do bot principal
-(**🏦 Gateway da taxa**).
+Nos dois ADMs o painel é o mesmo, com dados isolados por escopo:
+
+- Lista os três gateways com o **ativo marcado (✅)**, os configurados
+  (🔑) e os não configurados (⚪), e mostra **"Ativo: X"**.
+- No detalhe de cada gateway, cada credencial aparece **mascarada**
+  (ex.: `pk_145c8••••••a01d`) ou como *não configurado*, com a ajuda de
+  onde pegar cada campo (MisticPay: Client ID `pk_...` e Client Secret
+  `sk_...` do par atual — legado `ci_`/`cs_` é recusado; Mercado Pago:
+  Access Token; WyzeCash: API Key).
+- Por credencial: **configurar/editar** (a mensagem com o valor é apagada
+  ao salvar), **excluir** com confirmação e **ver por 30 segundos** (a
+  mensagem com o valor se apaga sozinha, ou na hora pelo botão).
+- **Ativar** exige credenciais completas; **desativar** mantém as
+  credenciais salvas. Excluir credencial do gateway ativo desativa ele.
+- **💸 Pix pagos**: lista recente dos pagamentos confirmados daquele
+  escopo (no master, as taxas; no cliente, os depósitos da loja dele),
+  com valor, data/hora e referência — sem dados sensíveis.
+
+### Webhook Pix exclusivo por cliente
+
+Cada escopo tem a **sua URL secreta própria** (botão **🔗 Configurar
+webhook** no painel, com botão de copiar e passo a passo):
+
+- Bot principal: `POST /pix/master/<segredo>`
+- Bot de cada cliente: `POST /pix/tenant/<id>/<segredo próprio>`
+
+O segredo é gerado por escopo, guardado **criptografado** no banco, nunca
+vai para log e pode ser **trocado** no painel (gerar novo segredo invalida
+a URL antiga na hora). A URL que o cliente vê é só a dele — não expõe a
+do master nem a de outros clientes. A rota antiga compartilhada
+`/pix/webhook` foi **removida** (produção ainda sem clientes usando ela).
+
+**Como a confirmação funciona (e por que a URL não é um risco):**
+
+1. O gateway avisa na URL exclusiva do escopo (na MisticPay ela já vai na
+   criação da cobrança, no campo `projectWebhook`; nos outros, cadastre a
+   URL no painel do gateway).
+2. Segredo errado → **403** e nada acontece. Segredo certo → o painel só
+   dispara a **consulta ao provedor** dos pagamentos pendentes **daquele
+   escopo**. O corpo do callback é ignorado por completo.
+3. A liquidação só acontece se a API do provedor, consultada com as
+   credenciais do dono, confirmar status, referência e valor exatos.
+   **Nunca se credita pelo conteúdo do aviso** — conhecer a URL não
+   permite falsificar pagamento.
+4. Mesmo sem webhook configurado no gateway, o poller confirma os
+   pendentes consultando o provedor a cada 20 segundos.
 
 ---
 

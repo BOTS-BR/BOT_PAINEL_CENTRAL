@@ -37,20 +37,6 @@ class MasterMixin:
             url = "https://t.me/" + ch[1:]
         return url
 
-    def master_gateway(self):
-        return self.db.get("master_gateway") or ""
-
-    def master_creds(self, gateway):
-        creds = {}
-        for field in pix.GATEWAYS[gateway][1]:
-            v = self.db.get(f"master_pix:{gateway}:{field}")
-            creds[field] = self.db.decrypt(v) if v else ""
-        return creds
-
-    def master_gateway_ready(self):
-        g = self.master_gateway()
-        return bool(g and g in pix.GATEWAYS and all(self.master_creds(g).values()))
-
     def reminder_interval_hours(self):
         try:
             return max(1, int(self.db.get("reminder_interval_hours")
@@ -419,7 +405,7 @@ class MasterMixin:
             external, copy_paste = self.pix_create(
                 gateway, self.master_creds(gateway), ref, amount, desc,
                 payer_name=name, payer_doc=doc, payer_email=email,
-                webhook_url=self.public_url + "/pix/webhook" if self.public_url else "")
+                webhook_url=self.pix_webhook_url(0))
         except pix.PixError as exc:
             return ctx.show(f"⚠️ {esc(exc)} Tente novamente em instantes.")
         cur = db.x("INSERT INTO payments(tenant_id,target_tenant_id,user_id,purpose,ref,"
@@ -616,14 +602,14 @@ class MasterMixin:
                 f"🎁 em teste: {stats['trial']} • 🔒 travados aguardando: {stats['pending']}\n"
                 f"💰 Arrecadado em taxas: {money(stats['revenue'])}\n"
                 f"💳 Taxa atual: {money(self.fee_cents())} • Canal: {esc(self.channel() or 'não configurado')} • "
-                f"Gateway da taxa: {esc(self.master_gateway() or 'não configurado')} • "
+                f"Gateway da taxa: {esc(pix.GATEWAYS[self.master_gateway()][0] if self.master_gateway() else 'não configurado')} • "
                 f"⏰ Lembrete a cada {self.reminder_interval_hours()}h • "
                 f"🗄️ Backup automático: "
                 f"{'ligado às ' + self.backup_auto_time() if self.backup_auto_enabled() else 'desligado'}",
                 [[("👥 Usuários", "a:users"), ("💎 Clientes", "a:clients")],
                  [("🚫 Banidos", "a:banned"), ("🤖 Bots", "a:bots")],
                  [("💳 Editar taxa", "a:fee"), ("📣 Canal", "a:channel")],
-                 [("🏦 Gateway da taxa", "a:gateway"), ("⏰ Lembretes", "a:reminders")],
+                 [("💳 Pagamentos e gateways", "a:gateway"), ("⏰ Lembretes", "a:reminders")],
                  [("🗄️ Backup geral", "a:backup")],
                  [("⬅️ Voltar", "m:home")]])
         if cb in ("a:users", "a:clients", "a:banned"):
@@ -690,18 +676,8 @@ class MasterMixin:
             db.clear_session("master", 0, ctx.user_id)
             return ctx.show("✅ Restauração cancelada. Nada foi alterado.",
                             [[("🗄️ Backup geral", "a:backup")], [("👑 ADM", "a:home")]])
-        if cb == "a:gateway":
-            rows = [[(pix.GATEWAYS[g][0], f"a:gw:{g}")] for g in pix.GATEWAYS]
-            rows.append([("⬅️ Voltar", "a:home")])
-            return ctx.show("🏦 Qual gateway recebe a taxa de ativação? "
-                            "(Mercado Pago, MisticPay ou WyzeCash)", rows)
-        if cb.startswith("a:gw:"):
-            gateway = cb.split(":")[2]
-            fields = list(pix.GATEWAYS[gateway][1])
-            db.set("master_gateway", gateway)
-            db.set_session("master", 0, ctx.user_id, "admin_gw_creds",
-                           {"gateway": gateway, "fields": fields, "creds": {}})
-            return ctx.show(f"Envie o valor de <b>{fields[0]}</b> do {pix.GATEWAYS[gateway][0]}:")
+        if self.handle_gateway_callback(ctx, 0, cb):
+            return
         return self._admin(ctx, "", {})
 
     def _stats(self):
@@ -880,21 +856,8 @@ class MasterMixin:
             db.clear_session("master", 0, ctx.user_id)
             return ctx.show(f"✅ Canal configurado: {esc(ch)}. Lembre: o bot principal "
                             "precisa ser ADM do canal.", [[("👑 ADM", "a:home")]])
-        if state == "admin_gw_creds":
-            fields, creds = data["fields"], data["creds"]
-            creds[fields[len(creds)]] = ctx.text.strip()
-            if ctx.message_id:
-                ctx.client.delete_message(ctx.chat_id, ctx.message_id)
-            if len(creds) < len(fields):
-                db.set_session("master", 0, ctx.user_id, "admin_gw_creds",
-                               {"gateway": data["gateway"], "fields": fields, "creds": creds})
-                return ctx.show(f"Envie o valor de <b>{fields[len(creds)]}</b>:")
-            for k, v in creds.items():
-                db.set(f"master_pix:{data['gateway']}:{k}", db.encrypt(v))
-            db.clear_session("master", 0, ctx.user_id)
-            return ctx.show(f"✅ Gateway {pix.GATEWAYS[data['gateway']][0]} configurado "
-                            "para receber a taxa (credenciais criptografadas).",
-                            [[("👑 ADM", "a:home")]])
+        if state == "admin_gw_cred":
+            return self.handle_gateway_text(ctx, 0, data)
         return self._admin(ctx, "", {})
 
     # --- backup geral / automático / restauração ------------------------------

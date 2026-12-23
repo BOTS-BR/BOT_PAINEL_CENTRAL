@@ -32,16 +32,45 @@ def make_handler(panel):
             return self._reply(404, {"ok": False})
 
         def do_POST(self):
+            parts = [p for p in self.path.split("/") if p]
+            # Callback Pix com URL secreta exclusiva por escopo:
+            #   /pix/master/<segredo>          (taxa, bot principal)
+            #   /pix/tenant/<id>/<segredo>     (depósitos daquele cliente)
+            # O corpo é ignorado por completo: callback válido só dispara a
+            # consulta ao provedor dos pendentes DAQUELE escopo (nunca
+            # credita pelo corpo). Segredo errado = 403 e nada dispara.
+            # A rota antiga compartilhada /pix/webhook foi removida.
+            if parts[:1] == ["pix"]:
+                try:
+                    length = min(int(self.headers.get("Content-Length") or 0),
+                                 1_000_000)
+                    if length:
+                        self.rfile.read(length)  # drena e descarta o corpo
+                except (ValueError, TypeError):
+                    pass
+                scope = None
+                if len(parts) == 3 and parts[1] == "master":
+                    if panel.pix_webhook_secret_valid(0, parts[2]):
+                        scope = 0
+                elif len(parts) == 4 and parts[1] == "tenant":
+                    try:
+                        tenant_id = int(parts[2])
+                    except ValueError:
+                        tenant_id = 0
+                    if tenant_id and panel.db.tenant(tenant_id) and \
+                            panel.pix_webhook_secret_valid(tenant_id, parts[3]):
+                        scope = tenant_id
+                if scope is None:
+                    return self._reply(403, {"ok": False})
+                threading.Thread(target=panel.poll_pending_payments,
+                                 kwargs={"scope": scope}, daemon=True).start()
+                return self._reply(200, {"ok": True})
             try:
                 length = min(int(self.headers.get("Content-Length") or 0), 1_000_000)
                 update = json.loads(self.rfile.read(length) or b"{}")
             except (ValueError, TypeError):
                 return self._reply(400, {"ok": False})
-            parts = [p for p in self.path.split("/") if p]
             try:
-                if parts[:1] == ["pix"]:  # callback Pix: só dispara consulta ao provedor
-                    threading.Thread(target=panel.poll_pending_payments, daemon=True).start()
-                    return self._reply(200, {"ok": True})
                 if len(parts) == 3 and parts[:2] == ["webhook", "master"]:
                     if not hmac.compare_digest(parts[2], panel.master_secret()):
                         return self._reply(403, {"ok": False})

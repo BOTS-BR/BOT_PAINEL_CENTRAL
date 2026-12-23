@@ -36,6 +36,7 @@ class FakeTelegram:
         self.photos = []
         self.deleted = []
         self.webhooks = []
+        self.commands = []
 
     def send_message(self, chat_id, text, reply_markup=None):
         self.sent.append((chat_id, text))
@@ -64,6 +65,10 @@ class FakeTelegram:
         return {"status": "left"}
 
     def set_my_name(self, name):
+        return True
+
+    def set_my_commands(self, commands):
+        self.commands = commands
         return True
 
     def set_webhook(self, url, secret):
@@ -99,10 +104,12 @@ class FakePix:
     def __init__(self):
         self.paid_refs = set()
         self.created = []
+        self.webhook_urls = []
 
     def create(self, gateway, creds, ref, amount, description, payer_name="",
                payer_doc="", payer_email="", webhook_url=""):
         self.created.append((gateway, ref, amount))
+        self.webhook_urls.append(webhook_url)
         return "ext-" + ref, "00020101021226880014br.gov.bcb.pix" + ref
 
     def check(self, gateway, creds, ref, external_id, amount, description=""):
@@ -718,6 +725,280 @@ class PanelTest(unittest.TestCase):
         master.files["outro"] = buf.getvalue()
         self.panel.dispatch_master(msg(ADMIN, "", document="outro"))
         self.assertIn("não é um backup do painel", self.master_texts(ADMIN)[-1])
+
+
+    # --- painel de gateways (master) ------------------------------------------
+    def test_gateway_panel_master_completo(self):
+        import time
+        from painel import gateways as gw_module
+        # lista: ativo marcado, configurado/não configurado
+        self.panel.dispatch_master(cb(ADMIN, "a:gateway"))
+        text = self.master_texts(ADMIN)[-1]
+        self.assertIn("PAGAMENTOS E GATEWAYS", text)
+        self.assertIn("Ativo: <b>WyzeCash</b>", text)
+        buttons = json.dumps(self.panel.master_client().markups[-1],
+                             ensure_ascii=False)
+        self.assertIn("✅ WyzeCash", buttons)
+        self.assertIn("⚪ MisticPay", buttons)
+        self.assertIn("Pix pagos", buttons)
+        # detalhe MisticPay não configurado, com ajuda dos prints
+        self.panel.dispatch_master(cb(ADMIN, "a:gw:MISTIC"))
+        text = self.master_texts(ADMIN)[-1]
+        self.assertIn("Não configurado", text)
+        self.assertIn("Client ID", text)
+        self.assertIn("pk_", text)
+        self.assertIn("ci_ é legado", text)
+        self.assertIn("TRANSACTION_CREATE", text)
+        # ativar sem credenciais completas é recusado
+        self.panel.dispatch_master(cb(ADMIN, "a:gwact:MISTIC"))
+        self.assertIn("Configure todas as credenciais", self.master_texts(ADMIN)[-1])
+        self.assertEqual(self.panel.master_gateway(), "WYZE")
+        # editar Client ID: legado ci_ recusado e mensagem apagada
+        self.panel.dispatch_master(cb(ADMIN, "a:gwfield:MISTIC:clientId"))
+        self.panel.dispatch_master(cb(ADMIN, "a:gwedit:MISTIC:clientId"))
+        deleted_before = len(self.panel.master_client().deleted)
+        self.panel.dispatch_master(msg(ADMIN, "ci_legado123456"))
+        self.assertIn("legada ci_", self.master_texts(ADMIN)[-1])
+        self.assertEqual(self.panel.master_creds("MISTIC")["clientId"], "")
+        self.assertGreater(len(self.panel.master_client().deleted), deleted_before)
+        # valor válido salva criptografado e aparece mascarado
+        self.panel.dispatch_master(cb(ADMIN, "a:gwedit:MISTIC:clientId"))
+        self.panel.dispatch_master(msg(ADMIN, "pk_145c8abcdefa01d"))
+        text = self.master_texts(ADMIN)[-1]
+        self.assertIn("pk_145c8••••••a01d", text)
+        self.assertNotIn("pk_145c8abcdefa01d", text)
+        raw = Path(self.tmp.name, "painel.sqlite").read_bytes()
+        self.assertNotIn(b"pk_145c8abcdefa01d", raw)
+        # ainda falta o secret: ativar continua recusado
+        self.panel.dispatch_master(cb(ADMIN, "a:gwact:MISTIC"))
+        self.assertEqual(self.panel.master_gateway(), "WYZE")
+        self.panel.dispatch_master(cb(ADMIN, "a:gwedit:MISTIC:clientSecret"))
+        self.panel.dispatch_master(msg(ADMIN, "sk_df4fd1234563512"))
+        self.assertIn("sk_df4fd••••••3512", self.master_texts(ADMIN)[-1])
+        # ativar agora funciona
+        self.panel.dispatch_master(cb(ADMIN, "a:gwact:MISTIC"))
+        self.assertEqual(self.panel.master_gateway(), "MISTIC")
+        self.assertTrue(self.panel.master_gateway_ready())
+        self.panel.dispatch_master(cb(ADMIN, "a:gateway"))
+        self.assertIn("Ativo: <b>MisticPay</b>", self.master_texts(ADMIN)[-1])
+        # ver por 30s: mostra e apaga sozinho (delay encurtado no teste)
+        old_delay = gw_module.VIEW_SECONDS
+        gw_module.VIEW_SECONDS = 0.05
+        try:
+            deleted_before = len(self.panel.master_client().deleted)
+            self.panel.dispatch_master(cb(ADMIN, "a:gwview:MISTIC:clientSecret"))
+            self.assertIn("sk_df4fd1234563512", self.master_texts(ADMIN)[-1])
+            self.assertIn("se apaga sozinha", self.master_texts(ADMIN)[-1])
+            time.sleep(0.25)
+            self.assertGreater(len(self.panel.master_client().deleted),
+                               deleted_before)
+        finally:
+            gw_module.VIEW_SECONDS = old_delay
+        # apagar agora pelo botão
+        self.panel.dispatch_master(cb(ADMIN, "a:gwview:MISTIC:clientId"))
+        self.panel.dispatch_master(cb(ADMIN, "a:gwviewdel:MISTIC"))
+        self.assertIn("apagada", self.master_texts(ADMIN)[-1])
+        # desativar mantém credenciais; reativar volta
+        self.panel.dispatch_master(cb(ADMIN, "a:gwdeact:MISTIC"))
+        self.assertEqual(self.panel.master_gateway(), "")
+        self.assertEqual(self.panel.master_creds("MISTIC")["clientId"],
+                         "pk_145c8abcdefa01d")
+        self.panel.dispatch_master(cb(ADMIN, "a:gwact:MISTIC"))
+        self.assertEqual(self.panel.master_gateway(), "MISTIC")
+        # excluir credencial do ativo desativa o gateway
+        self.panel.dispatch_master(cb(ADMIN, "a:gwdel:MISTIC:clientSecret"))
+        self.assertIn("Excluir", self.master_texts(ADMIN)[-1])
+        self.panel.dispatch_master(cb(ADMIN, "a:gwdelyes:MISTIC:clientSecret"))
+        self.assertEqual(self.panel.master_creds("MISTIC")["clientSecret"], "")
+        self.assertEqual(self.panel.master_gateway(), "")
+        self.assertFalse(self.panel.master_gateway_ready())
+
+    # --- painel de gateways (tenant) + isolamento + Pix pagos -------------------
+    def test_gateway_panel_tenant_isolamento_e_pix_pagos(self):
+        t1 = self.create_bot(1300, "store", 13000)
+        t2 = self.create_bot(1301, "store", 13001)
+        self.panel.activate_tenant(t1["id"], notify=False)
+        self.panel.activate_tenant(t2["id"], notify=False)
+        client1 = self.panel.tenant_client(self.db.tenant(t1["id"]))
+        client2 = self.panel.tenant_client(self.db.tenant(t2["id"]))
+        # dono do tenant 1 configura WyzeCash pelo painel dele
+        self.panel.dispatch_tenant(t1["id"], cb(1300, "adm:gateway"))
+        self.assertIn("PAGAMENTOS E GATEWAYS", client1.sent[-1][1])
+        self.assertIn("Ativo: <b>nenhum</b>", client1.sent[-1][1])
+        self.panel.dispatch_tenant(t1["id"], cb(1300, "adm:gw:WYZE"))
+        self.assertIn("API Key", client1.sent[-1][1])
+        self.panel.dispatch_tenant(t1["id"], cb(1300, "adm:gwedit:WYZE:apiKey"))
+        self.panel.dispatch_tenant(t1["id"], msg(1300, "wyze-chave-do-tenant1"))
+        self.assertIn("wyze-cha••••••ant1", client1.sent[-1][1])
+        self.panel.dispatch_tenant(t1["id"], cb(1300, "adm:gwact:WYZE"))
+        self.assertTrue(self.panel.tenant_gateway_ready(t1["id"]))
+        # tenant 2 não vê nada do tenant 1; master continua com a dele
+        self.panel.dispatch_tenant(t2["id"], cb(1301, "adm:gw:WYZE"))
+        self.assertIn("Não configurado", client2.sent[-1][1])
+        self.assertEqual(self.panel.tenant_creds(t2["id"], "WYZE")["apiKey"], "")
+        self.assertFalse(self.panel.tenant_gateway_ready(t2["id"]))
+        self.assertEqual(self.panel.master_creds("WYZE")["apiKey"], "chave-fake")
+        # cliente final não acessa o painel de gateways
+        self.panel.dispatch_tenant(t1["id"], cb(7777, "adm:gateway"))
+        self.assertNotIn("PAGAMENTOS E GATEWAYS", client1.sent[-1][1])
+        # Pix pagos: cada escopo só vê os seus
+        for tenant_id, target, purpose, ref in (
+                (0, t1["id"], "activation", "FEE-PAGA-1"),
+                (t1["id"], None, "deposit", "DEP-T1-1"),
+                (t2["id"], None, "deposit", "DEP-T2-1")):
+            self.db.x(
+                "INSERT INTO payments(tenant_id,target_tenant_id,user_id,purpose,"
+                "ref,gateway,external_id,amount,status,copy_paste,created_at,paid_at) "
+                "VALUES(?,?,123,?,?,'WYZE','ext',1000,'paid','x',"
+                "'2026-12-23T15:00:00+00:00','2026-12-23T15:01:00+00:00')",
+                (tenant_id, target, purpose, ref))
+        self.panel.dispatch_master(cb(ADMIN, "a:gwpix"))
+        master_list = self.master_texts(ADMIN)[-1]
+        self.assertIn("FEE-PAGA-1", master_list)
+        self.assertNotIn("DEP-T1-1", master_list)
+        self.panel.dispatch_tenant(t1["id"], cb(1300, "adm:gwpix"))
+        t1_list = client1.sent[-1][1]
+        self.assertIn("DEP-T1-1", t1_list)
+        self.assertNotIn("DEP-T2-1", t1_list)
+        self.assertNotIn("FEE-PAGA-1", t1_list)
+
+    # --- webhook Pix secreto por escopo ------------------------------------------
+    def test_pix_webhook_por_escopo(self):
+        import time
+        import urllib.error
+        t = self.create_bot(1400, "store", 14000)
+        # cobrança da taxa usa a URL exclusiva do master
+        self.panel.dispatch_master(cb(1400, f"m:pay:{t['id']}"))
+        master_url = self.pix.webhook_urls[-1]
+        self.assertIn("/pix/master/", master_url)
+        self.assertNotIn("/pix/webhook", master_url)
+        fee_payment = self.db.one("SELECT * FROM payments WHERE purpose='activation'")
+        # depósito do tenant usa a URL exclusiva dele, diferente da do master
+        self.panel.activate_tenant(t["id"], notify=False)
+        self.db.tset(t["id"], "gateway", "WYZE")
+        self.db.tset(t["id"], "pix:WYZE:apiKey", self.db.encrypt("k-tenant"))
+        self.panel.dispatch_tenant(t["id"], cb(8888, "t:deposit"))
+        self.panel.dispatch_tenant(t["id"], msg(8888, "25"))
+        tenant_url = self.pix.webhook_urls[-1]
+        self.assertIn(f"/pix/tenant/{t['id']}/", tenant_url)
+        self.assertNotEqual(master_url, tenant_url)
+        dep_payment = self.db.one("SELECT * FROM payments WHERE purpose='deposit'")
+        # segredos guardados criptografados (não aparecem no banco em claro)
+        raw = Path(self.tmp.name, "painel.sqlite").read_bytes()
+        self.assertNotIn(master_url.rsplit("/", 1)[1].encode(), raw)
+        self.assertNotIn(tenant_url.rsplit("/", 1)[1].encode(), raw)
+        # tela de webhook do cliente mostra só a URL dele, com botão copiar
+        client = self.panel.tenant_client(self.db.tenant(t["id"]))
+        self.panel.dispatch_tenant(t["id"], cb(1400, "adm:gwhook:WYZE"))
+        hook_text = client.sent[-1][1]
+        self.assertIn(tenant_url, hook_text)
+        self.assertNotIn(master_url, hook_text)
+        self.assertIn("exclusiva do seu bot", hook_text)
+        self.assertIn("não consegue falsificar", hook_text)
+        markup = json.dumps(client.markups[-1], ensure_ascii=False)
+        self.assertIn("copy_text", markup)
+        self.assertIn(tenant_url, markup)
+        # provedor confirma os dois, mas callback só dispara o próprio escopo
+        self.pix.paid_refs.add(fee_payment["ref"])
+        self.pix.paid_refs.add(dep_payment["ref"])
+        server = serve(self.panel, 0)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def post(path, body=b'{"status":"paid","forjado":true}'):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}{path}", data=body,
+                headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+
+        try:
+            # segredo errado e rota antiga compartilhada: 403, nada dispara
+            self.assertEqual(post("/pix/master/segredo-errado"), 403)
+            self.assertEqual(post(f"/pix/tenant/{t['id']}/segredo-errado"), 403)
+            self.assertEqual(post("/pix/webhook"), 403)
+            time.sleep(0.3)
+            self.assertEqual(self.db.one(
+                "SELECT status FROM payments WHERE id=?",
+                (dep_payment["id"],))["status"], "pending")
+            # callback do tenant (corpo forjado) liquida só o depósito dele,
+            # e só porque o provedor confirmou na consulta
+            self.assertEqual(post(tenant_url.replace("https://exemplo.test", "")), 200)
+            for _ in range(50):
+                if self.db.one("SELECT status FROM payments WHERE id=?",
+                               (dep_payment["id"],))["status"] == "paid":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(self.db.balance(t["id"], 8888), 2500)
+            self.assertEqual(self.db.one(
+                "SELECT status FROM payments WHERE id=?",
+                (fee_payment["id"],))["status"], "pending")
+            # callback do master liquida a taxa
+            self.assertEqual(post(master_url.replace("https://exemplo.test", "")), 200)
+            for _ in range(50):
+                if self.db.one("SELECT status FROM payments WHERE id=?",
+                               (fee_payment["id"],))["status"] == "paid":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(self.db.tenant(t["id"])["status"], "active")
+        finally:
+            server.shutdown()
+        # gerar novo segredo invalida a URL antiga
+        old_secret = tenant_url.rsplit("/", 1)[1]
+        self.panel.dispatch_tenant(t["id"], cb(1400, "adm:gwhooknew:WYZE"))
+        self.panel.dispatch_tenant(t["id"], cb(1400, "adm:gwhooknewyes:WYZE"))
+        self.assertFalse(self.panel.pix_webhook_secret_valid(t["id"], old_secret))
+        new_url = self.panel.pix_webhook_url(t["id"])
+        self.assertNotEqual(new_url, tenant_url)
+        self.assertIn(new_url, client.sent[-1][1])
+
+    def test_pix_callback_forjado_nao_credita_sem_provedor(self):
+        # mesmo com a URL certa, se o provedor não confirmar, nada credita
+        t = self.create_bot(1500, "store", 15000)
+        self.panel.activate_tenant(t["id"], notify=False)
+        self.db.tset(t["id"], "gateway", "WYZE")
+        self.db.tset(t["id"], "pix:WYZE:apiKey", self.db.encrypt("k-tenant"))
+        self.panel.dispatch_tenant(t["id"], cb(9999, "t:deposit"))
+        self.panel.dispatch_tenant(t["id"], msg(9999, "40"))
+        payment = self.db.one("SELECT * FROM payments WHERE purpose='deposit'")
+        # callback válido dispara a consulta, provedor diz que não pagou
+        settled = self.panel.poll_pending_payments(scope=t["id"])
+        self.assertEqual(settled, 0)
+        self.assertEqual(self.db.balance(t["id"], 9999), 0)
+        self.assertEqual(self.db.one("SELECT status FROM payments WHERE id=?",
+                                     (payment["id"],))["status"], "pending")
+        # escopo master não liquida depósito de tenant e vice-versa
+        self.pix.paid_refs.add(payment["ref"])
+        self.assertEqual(self.panel.poll_pending_payments(scope=0), 0)
+        self.assertEqual(self.db.balance(t["id"], 9999), 0)
+        self.assertEqual(self.panel.poll_pending_payments(scope=t["id"]), 1)
+        self.assertEqual(self.db.balance(t["id"], 9999), 4000)
+
+
+    def test_renomear_produto_e_comandos(self):
+        t = self.create_bot(1600, "sim", 16000)
+        self.panel.activate_tenant(t["id"], notify=False)
+        client = self.panel.tenant_client(self.db.tenant(t["id"]))
+        # menu de comandos registrado no webhook do tenant
+        self.assertEqual([c for c, _d in client.commands], ["start", "admin"])
+        plan = self.db.one("SELECT * FROM products WHERE tenant_id=? AND module='sim'",
+                           (t["id"],))
+        self.panel.dispatch_tenant(t["id"], cb(1600, f"adm:rename:{plan['id']}"))
+        self.panel.dispatch_tenant(t["id"], msg(1600, "SIM Claro 100GB Premium"))
+        self.assertEqual(self.db.one("SELECT name FROM products WHERE id=?",
+                                     (plan["id"],))["name"],
+                         "SIM Claro 100GB Premium")
+        # outro tenant não renomeia produto alheio
+        t2 = self.create_bot(1601, "sim", 16001)
+        self.panel.activate_tenant(t2["id"], notify=False)
+        self.panel.dispatch_tenant(t2["id"], cb(1601, f"adm:rename:{plan['id']}"))
+        self.panel.dispatch_tenant(t2["id"], msg(1601, "Nome invadido"))
+        self.assertEqual(self.db.one("SELECT name FROM products WHERE id=?",
+                                     (plan["id"],))["name"],
+                         "SIM Claro 100GB Premium")
 
     # --- servidor HTTP ---------------------------------------------------------------
     def test_health_and_webhooks(self):

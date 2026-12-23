@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from . import pix
 from .common import parse_update
 from .db import parse_iso
+from .gateways import GatewayMixin
 from .master import MasterMixin
 from .telegram import TelegramClient, TelegramError
 from .tenant import TenantMixin
@@ -13,7 +14,7 @@ from .tenant import TenantMixin
 log = logging.getLogger("painel")
 
 
-class Panel(MasterMixin, TenantMixin):
+class Panel(GatewayMixin, MasterMixin, TenantMixin):
     def __init__(self, db, master_token, master_admin_id, public_url="",
                  channel_id="", channel_url="", default_fee=1000,
                  telegram_factory=None, pix_create=None, pix_check=None, clock=None):
@@ -87,6 +88,11 @@ class Panel(MasterMixin, TenantMixin):
         if not self.public_url:
             return
         try:
+            self.master_client().set_my_commands(
+                [("start", "Menu principal"), ("admin", "ADM do painel (dona)")])
+        except Exception:
+            pass
+        try:
             self.master_client().set_webhook(
                 f"{self.public_url}/webhook/master/{self.master_secret()}",
                 self.master_secret())
@@ -99,6 +105,11 @@ class Panel(MasterMixin, TenantMixin):
     def register_tenant_webhook(self, tenant):
         if not self.public_url or not tenant:
             return
+        try:
+            self.tenant_client(tenant).set_my_commands(
+                [("start", "Abrir a loja"), ("admin", "ADM da loja (dono)")])
+        except Exception:
+            pass
         try:
             self.tenant_client(tenant).set_webhook(
                 f"{self.public_url}/webhook/tenant/{tenant['id']}/{tenant['webhook_secret']}",
@@ -166,10 +177,26 @@ class Panel(MasterMixin, TenantMixin):
                 pass
         return True
 
-    def poll_pending_payments(self, limit=50):
+    def poll_pending_payments(self, limit=50, scope=None):
+        """Confirma pendentes consultando o provedor. scope=None: todos;
+        scope=0: só taxas (master); scope>0: só depósitos daquele tenant.
+        É o único caminho de confirmação — callback Pix nunca credita
+        pelo corpo, só dispara esta consulta no escopo dele."""
         settled = 0
-        for payment in self.db.q(
-                "SELECT * FROM payments WHERE status='pending' ORDER BY id LIMIT ?", (limit,)):
+        if scope is None:
+            rows = self.db.q(
+                "SELECT * FROM payments WHERE status='pending' ORDER BY id LIMIT ?",
+                (limit,))
+        elif scope == 0:
+            rows = self.db.q(
+                "SELECT * FROM payments WHERE status='pending' "
+                "AND purpose='activation' ORDER BY id LIMIT ?", (limit,))
+        else:
+            rows = self.db.q(
+                "SELECT * FROM payments WHERE status='pending' "
+                "AND purpose='deposit' AND tenant_id=? ORDER BY id LIMIT ?",
+                (scope, limit))
+        for payment in rows:
             try:
                 if self.settle_payment(payment):
                     settled += 1

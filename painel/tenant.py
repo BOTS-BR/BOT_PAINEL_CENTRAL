@@ -13,21 +13,6 @@ MODULE_TITLE = {"store": "🛍️ Loja", "recarga": "📱 Recargas de crédito",
 
 
 class TenantMixin:
-    # --- configuração do tenant ------------------------------------------
-    def tenant_gateway(self, tenant_id):
-        return self.db.tget(tenant_id, "gateway") or ""
-
-    def tenant_creds(self, tenant_id, gateway):
-        creds = {}
-        for field in pix.GATEWAYS[gateway][1]:
-            v = self.db.tget(tenant_id, f"pix:{gateway}:{field}")
-            creds[field] = self.db.decrypt(v) if v else ""
-        return creds
-
-    def tenant_gateway_ready(self, tenant_id):
-        g = self.tenant_gateway(tenant_id)
-        return bool(g and g in pix.GATEWAYS and all(self.tenant_creds(tenant_id, g).values()))
-
     # --- entrada -----------------------------------------------------------
     def handle_tenant(self, ctx):
         db, tenant = self.db, ctx.tenant
@@ -312,7 +297,7 @@ class TenantMixin:
             external, copy_paste = self.pix_create(
                 gateway, self.tenant_creds(tenant["id"], gateway), ref, amount, desc,
                 payer_name=name, payer_doc=doc, payer_email=email,
-                webhook_url=self.public_url + "/pix/webhook" if self.public_url else "")
+                webhook_url=self.pix_webhook_url(tenant["id"]))
         except pix.PixError as exc:
             return ctx.show(f"⚠️ {esc(exc)} Tente novamente em instantes.")
         cur = db.x("INSERT INTO payments(tenant_id,target_tenant_id,user_id,purpose,ref,gateway,"
@@ -420,7 +405,7 @@ class TenantMixin:
                 f"🏦 Pix: {esc(pix.GATEWAYS[gateway][0] if gateway in pix.GATEWAYS else 'não configurado')}",
                 [[("🛎️ Pedidos pendentes", "adm:orders"), ("🎫 Tickets", "adm:tickets")],
                  [("📦 Produtos", "adm:products"), ("➕ Novo produto", "adm:newproduct")],
-                 [("🏦 Configurar Pix", "adm:gateway"), ("💬 Suporte @username", "adm:support")],
+                 [("💳 Pagamentos e gateways", "adm:gateway"), ("💬 Suporte @username", "adm:support")],
                  [("✏️ Texto de boas-vindas", "adm:welcome")],
                  [("🏠 Ver loja", "t:home")]])
         if cb == "adm:orders":
@@ -490,11 +475,16 @@ class TenantMixin:
                 f"Preço: {money(p['price'])} • Entrega: {p['delivery']}"
                 + (f" • Operadora: {esc(p['operator'])}" if p["operator"] else "")
                 + (f" • Validade: {esc(p['validity'])}" if p["validity"] else ""),
-                [[("💲 Editar preço", f"adm:price:{p['id']}"),
-                  ("📥 Adicionar estoque", f"adm:stock:{p['id']}")],
+                [[("✏️ Renomear", f"adm:rename:{p['id']}"),
+                  ("💲 Editar preço", f"adm:price:{p['id']}")],
+                 [("📥 Adicionar estoque", f"adm:stock:{p['id']}")],
                  [("⛔ Desativar" if p["active"] else "✅ Ativar", f"adm:toggle:{p['id']}"),
                   ("🗑️ Excluir", f"adm:del:{p['id']}")],
                  [("⬅️ Produtos", "adm:products")]])
+        if cb.startswith("adm:rename:"):
+            db.set_session("tenant", tid, ctx.user_id, "adm_rename",
+                           {"product_id": int(cb.split(":")[2])})
+            return ctx.show("Envie o novo nome do produto/plano:")
         if cb.startswith("adm:price:"):
             db.set_session("tenant", tid, ctx.user_id, "adm_price",
                            {"product_id": int(cb.split(":")[2])})
@@ -525,17 +515,8 @@ class TenantMixin:
                 "<code>store|🎬 Streaming|Netflix tela 30 dias|14,90|auto||30 dias</code>\n"
                 "<code>recarga|Vivo|Recarga Vivo R$ 20|20|manual|Vivo|30 dias</code>\n"
                 "<code>sim|Claro|SIM Claro 50GB|25|manual|Claro|30 dias</code>")
-        if cb == "adm:gateway":
-            rows = [[(pix.GATEWAYS[g][0], f"adm:gw:{g}")] for g in pix.GATEWAYS]
-            rows.append([("⬅️ ADM", "adm:home")])
-            return ctx.show("🏦 Qual gateway Pix sua loja usa? (o dinheiro cai na sua conta)", rows)
-        if cb.startswith("adm:gw:"):
-            gateway = cb.split(":")[2]
-            fields = list(pix.GATEWAYS[gateway][1])
-            db.tset(tid, "gateway", gateway)
-            db.set_session("tenant", tid, ctx.user_id, "adm_gw_creds",
-                           {"gateway": gateway, "fields": fields, "creds": {}})
-            return ctx.show(f"Envie o valor de <b>{fields[0]}</b> do {pix.GATEWAYS[gateway][0]}:")
+        if self.handle_gateway_callback(ctx, tid, cb):
+            return
         if cb == "adm:support":
             db.set_session("tenant", tid, ctx.user_id, "adm_support", {})
             return ctx.show("Envie o @username de suporte (ex.: @minhaloja) ou <b>-</b> para remover:")
@@ -592,6 +573,15 @@ class TenantMixin:
                            (data["order_id"], tid))
             db.clear_session("tenant", tid, ctx.user_id)
             return self._finish_order(ctx, order, "" if text.strip() == "-" else text.strip())
+        if state == "adm_rename":
+            name = text.strip()[:120]
+            if len(name) < 2:
+                return ctx.show("Nome inválido. Envie o novo nome:")
+            db.x("UPDATE products SET name=? WHERE id=? AND tenant_id=?",
+                 (name, data["product_id"], tid))
+            db.clear_session("tenant", tid, ctx.user_id)
+            return ctx.show(f"✅ Nome atualizado para <b>{esc(name)}</b>.",
+                            [[("⬅️ Produtos", "adm:products")]])
         if state == "adm_price":
             value = parse_money(text)
             if not value:
@@ -636,21 +626,8 @@ class TenantMixin:
             db.clear_session("tenant", tid, ctx.user_id)
             return ctx.show(f"✅ Produto <b>{esc(name)}</b> criado por {money(price)}.",
                             [[("⬅️ Produtos", "adm:products")]])
-        if state == "adm_gw_creds":
-            fields, creds = data["fields"], data["creds"]
-            creds[fields[len(creds)]] = text.strip()
-            if ctx.message_id:
-                ctx.client.delete_message(ctx.chat_id, ctx.message_id)
-            if len(creds) < len(fields):
-                db.set_session("tenant", tid, ctx.user_id, "adm_gw_creds",
-                               {"gateway": data["gateway"], "fields": fields, "creds": creds})
-                return ctx.show(f"Envie o valor de <b>{fields[len(creds)]}</b>:")
-            for k, v in creds.items():
-                db.tset(tid, f"pix:{data['gateway']}:{k}", db.encrypt(v))
-            db.clear_session("tenant", tid, ctx.user_id)
-            return ctx.show(f"✅ Pix {pix.GATEWAYS[data['gateway']][0]} configurado! "
-                            "Os depósitos dos clientes caem na sua conta.",
-                            [[("⬅️ ADM", "adm:home")]])
+        if state == "adm_gw_cred":
+            return self.handle_gateway_text(ctx, tid, data)
         if state == "adm_support":
             username = "" if text.strip() == "-" else text.strip().lstrip("@")
             if username and not re.fullmatch(r"[A-Za-z0-9_]{5,32}", username):

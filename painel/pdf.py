@@ -164,17 +164,17 @@ _CONTEUDO = {
             "No /start, toque em <b>Store</b> (ou <b>Loja</b>) e escolha uma <b>categoria</b>.",
             "Dentro da categoria, escolha o <b>produto</b> e, quando houver, o plano ou a variação (por exemplo, 30, 60 ou 90 dias).",
             "Confira a descrição, o preço e se há estoque antes de confirmar a compra.",
-            "Pague com o <b>saldo da carteira</b> ou gere um <b>Pix</b> na hora da compra.",
+            "Pague com o <b>saldo da carteira</b> (deposite via Pix antes, em <b>Carteira</b>).",
             "Na <b>entrega automática</b>, o produto (login, tela, link ou código) é enviado no próprio bot logo após a confirmação do pagamento.",
             "Na <b>entrega manual</b>, o pedido fica aguardando e você recebe o produto pelo bot assim que o dono entregar.",
-            "Acompanhe tudo em <b>Meus pedidos</b> e no <b>Histórico</b>.",
+            "Acompanhe tudo em <b>Meus pedidos</b>.",
         ],
         [
-            "Em <b>/admin</b>, abra <b>Store</b> e crie primeiro as <b>categorias</b> (criar, editar e excluir).",
-            "Depois cadastre os <b>produtos</b> de cada categoria: nome, descrição, preço e variações, se houver.",
-            "Em <b>Estoque</b>, adicione os itens de cada produto, um por linha (login, tela, link ou código).",
+            "Em <b>/admin</b>, abra <b>Produtos</b> e use <b>Novo produto</b> para cadastrar itens por categoria (ex.: Streaming, Música, Jogos).",
+            "Cada produto tem nome, categoria, preço e entrega; variações (30/60/90 dias) são produtos separados.",
+            "No produto, toque em <b>Adicionar estoque</b> e cole os itens, um por linha (login, tela, link ou código).",
             "Escolha a entrega de cada produto: <b>automática</b> (o bot envia um item do estoque ao confirmar o pagamento) ou <b>manual</b> (você envia depois da venda).",
-            "Ative ou desative categorias e produtos quando quiser pausar as vendas sem apagar nada.",
+            "Ative ou desative produtos quando quiser pausar as vendas sem apagar nada; renomeie e edite o preço quando quiser.",
             "Em <b>Pedidos</b>, veja os pedidos pendentes, faça a entrega manual, conclua ou cancele quando necessário.",
             "Reponha o estoque antes que ele acabe: produto sem estoque não vende na entrega automática.",
         ],
@@ -186,12 +186,12 @@ _CONTEUDO = {
             "No /start, toque em <b>Recarga</b> e escolha a <b>operadora</b>: Vivo, Claro ou Tim.",
             "Escolha o <b>plano</b> ou o valor da recarga.",
             "Informe o <b>número</b> que vai receber a recarga, com DDD, e confira com atenção antes de confirmar.",
-            "Pague com o <b>saldo da carteira</b> ou com <b>Pix</b>.",
-            "Aguarde a conclusão: o bot avisa quando a recarga for feita, e o pedido fica no <b>Histórico</b>.",
+            "Pague com o <b>saldo da carteira</b> (deposite via Pix antes, em <b>Carteira</b>).",
+            "Aguarde a conclusão: o bot avisa quando a recarga for feita, e o pedido fica em <b>Meus pedidos</b>.",
             "Se o número estiver errado ou algo der problema, chame o <b>Suporte</b> pelo próprio bot.",
         ],
         [
-            "Em <b>/admin</b>, abra <b>Recargas</b> e cadastre os <b>planos</b> de cada operadora (Vivo, Claro e Tim): valor da recarga e preço de venda.",
+            "Em <b>/admin</b> → <b>Produtos</b>, os planos de recarga de cada operadora (Vivo, Claro e Tim) já vêm prontos: edite preço/nome ou crie novos em <b>Novo produto</b>.",
             "Ative ou desative planos quando os valores mudarem ou quando quiser pausar uma operadora.",
             "Em <b>Pedidos</b>, cada venda mostra operadora, plano e o número informado pelo cliente.",
             "Faça a recarga no número indicado e toque em <b>Concluir pedido</b>: o cliente é avisado pelo bot.",
@@ -205,11 +205,11 @@ _CONTEUDO = {
             "No /start, toque em <b>Gigas</b> e veja os <b>planos de internet</b> disponíveis, com quantidade de gigas, validade e preço.",
             "Escolha o plano ideal e informe o <b>número</b> que vai receber os gigas, com DDD.",
             "Confira o número e o plano antes de confirmar a compra.",
-            "Pague com o <b>saldo da carteira</b> ou com <b>Pix</b> e aguarde a ativação.",
-            "O bot avisa quando os gigas forem ativados, e o pedido fica no <b>Histórico</b>.",
+            "Pague com o <b>saldo da carteira</b> (deposite via Pix antes) e aguarde a ativação.",
+            "O bot avisa quando os gigas forem ativados, e o pedido fica em <b>Meus pedidos</b>.",
         ],
         [
-            "Em <b>/admin</b>, abra <b>Gigas</b> e cadastre os <b>planos de internet</b>: operadora, quantidade de gigas, validade e preço de venda.",
+            "Em <b>/admin</b> → <b>Produtos</b>, os planos de gigas já vêm prontos por operadora: edite nome/preço ou crie novos em <b>Novo produto</b>.",
             "Edite preços e validade quando a operadora mudar as condições, e ative ou desative planos conforme a disponibilidade.",
             "Em <b>Pedidos</b>, veja o plano comprado e o número informado pelo cliente.",
             "Ative os gigas no número indicado e toque em <b>Concluir pedido</b> para avisar o cliente.",
@@ -222,14 +222,14 @@ _CONTEUDO = {
         [
             "No /start, toque em <b>SIM</b> (números virtuais) e escolha a <b>operadora</b>.",
             "Veja as opções disponíveis, com nome e valor de cada uma, e escolha a sua.",
-            "Pague com o <b>saldo da carteira</b> ou com <b>Pix</b>.",
+            "Pague com o <b>saldo da carteira</b> (deposite via Pix antes, em <b>Carteira</b>).",
             "Na <b>entrega automática</b>, o número e os dados de acesso são enviados no bot logo após o pagamento.",
             "Na <b>entrega manual</b>, aguarde o envio pelo bot após a confirmação do pedido.",
-            "Guarde os dados recebidos e consulte a compra quando quiser no <b>Histórico</b>.",
+            "Guarde os dados recebidos e consulte a compra quando quiser em <b>Meus pedidos</b>.",
         ],
         [
-            "Em <b>/admin</b>, abra <b>SIM</b> e cadastre as <b>operadoras</b> que você vende.",
-            "Para cada opção, defina o <b>nome</b> e o <b>valor</b> do seu jeito: os dois são personalizáveis.",
+            "Em <b>/admin</b> → <b>Produtos</b>, as opções SIM já vêm por operadora (Vivo, Claro e Tim).",
+            "Para cada opção, personalize o <b>nome</b> (Renomear) e o <b>valor</b> (Editar preço) do seu jeito.",
             "Escolha a entrega: <b>automática</b> (cadastre os números/dados em estoque para envio imediato) ou <b>manual</b> (você envia após cada venda).",
             "Ative ou desative operadoras e opções sem estoque para evitar venda sem entrega.",
             "Em <b>Pedidos</b>, acompanhe as vendas, faça as entregas manuais e conclua ou cancele quando necessário.",
@@ -322,7 +322,7 @@ def make_instructions_pdf(modules: list[str], bot_name: str, username: str) -> b
         [
             f"Abra o seu bot no Telegram{(' (' + usuario_exibicao + ')') if usuario_exibicao else ''} e envie <b>/start</b> para ver a loja como o cliente vê.",
             "Envie <b>/admin</b> para abrir o painel do dono. É lá que você configura tudo; só você tem acesso a ele.",
-            "<b>Configure o Pix</b> no /admin antes de vender: escolha o seu provedor (MisticPay, Mercado Pago ou WyzeCash) e cole as credenciais da <b>sua</b> conta. O dinheiro das vendas cai direto na sua conta.",
+            "<b>Configure o Pix</b> no /admin → <b>Pagamentos e gateways</b> antes de vender: escolha o seu provedor (MisticPay, Mercado Pago ou WyzeCash), cole as credenciais da <b>sua</b> conta e ative. O dinheiro das vendas cai direto na sua conta.",
             "Confira o <b>suporte</b> no /admin: deixe o seu @ de atendimento cadastrado para o cliente conseguir falar com você.",
             "Cadastre os produtos, planos e preços dos módulos contratados (detalhes nas próximas páginas).",
             "Faça um <b>teste real</b>: deposite um valor pequeno via Pix, compre um item e confira a entrega e o histórico.",
@@ -343,7 +343,7 @@ def make_instructions_pdf(modules: list[str], bot_name: str, username: str) -> b
         [
             "<b>Carteira</b>: mostra o saldo disponível para comprar sem gerar Pix a cada compra.",
             "<b>Depositar</b>: gera um Pix para colocar saldo na carteira (veja a seção Carteira e depósito Pix).",
-            "<b>Histórico</b>: lista depósitos, compras e pedidos, com o status de cada um.",
+            "<b>Meus pedidos</b>: lista suas compras e pedidos, com o status e a entrega.",
             "<b>Suporte</b>: abre um ticket para falar com você dentro do próprio bot.",
             "Os botões dos módulos contratados (Store, Recarga, Gigas e/ou SIM), explicados um a um neste guia.",
         ],
@@ -378,9 +378,13 @@ def make_instructions_pdf(modules: list[str], bot_name: str, username: str) -> b
         estilos,
         "Para você, dono, no /admin",
         [
-            "Mantenha as credenciais do seu provedor Pix (MisticPay, Mercado Pago ou WyzeCash) sempre atualizadas no /admin.",
-            "Se trocar de conta ou de provedor, atualize as credenciais e faça um depósito de teste antes de divulgar.",
-            "Depósitos e compras aparecem no histórico do cliente; use essas informações para conferir qualquer dúvida de pagamento.",
+            "Em <b>/admin</b> → <b>Pagamentos e gateways</b> você vê qual gateway está <b>ativo</b> e quais estão configurados. Toque em um gateway para ver as credenciais <b>mascaradas</b>, configurar/editar/excluir cada uma, ver por 30 segundos (a mensagem se apaga sozinha) e ativar ou desativar. Ativar exige as credenciais completas; desativar mantém tudo salvo.",
+            "Credenciais ficam <b>criptografadas</b> e a mensagem que você envia com o valor é apagada na hora. Nunca compartilhe suas chaves com ninguém.",
+            "Em <b>Configurar webhook</b> fica a <b>URL exclusiva do seu bot</b>, pronta para copiar e colar no painel do gateway (Webhooks/Notificações, eventos de pagamento confirmado). Cada cliente tem a sua URL com segredo próprio: ela não mostra nada dos outros bots nem do painel.",
+            "<b>Segurança do webhook:</b> o aviso do gateway só faz o bot <b>consultar a API do provedor</b> com as suas credenciais e conferir referência e valor. O bot nunca credita pelo conteúdo do aviso, então mesmo quem conhecer a sua URL <b>não consegue falsificar um pagamento</b>. Se o aviso não chegar, a confirmação automática por consulta continua funcionando.",
+            "Se desconfiar que a URL vazou, use <b>Gerar novo segredo</b> na tela do webhook e cole a URL nova no painel do gateway: a antiga para de valer na hora.",
+            "Em <b>Pix pagos</b> você confere os depósitos recentes confirmados da sua loja (valor, data e referência).",
+            "Se trocar de conta ou de provedor, atualize as credenciais, ative o gateway certo e faça um depósito de teste antes de divulgar.",
         ],
     )
 
@@ -391,14 +395,14 @@ def make_instructions_pdf(modules: list[str], bot_name: str, username: str) -> b
         [
             "No /start, o cliente toca em <b>Suporte</b> e abre um <b>ticket</b> descrevendo o problema (pedido, pagamento, entrega).",
             "Você recebe o ticket e responde pelo <b>/admin</b>; a resposta chega para o cliente no próprio bot.",
-            "Peça sempre o número do pedido ou a data da compra para localizar o caso no histórico.",
+            "Peça sempre o número do pedido ou a data da compra para localizar o caso nos pedidos.",
             "Responda o quanto antes e feche o ticket quando o caso estiver resolvido.",
             "Se você cadastrou um @ de suporte, o cliente também pode chamar nesse contato.",
         ],
     )
 
     # Histórico
-    elementos += _secao(estilos, "Histórico e pedidos")
+    elementos += _secao(estilos, "Meus pedidos e histórico")
     elementos += _itens(
         estilos,
         [
