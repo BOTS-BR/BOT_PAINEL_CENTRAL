@@ -1,0 +1,323 @@
+# Painel Central de Bots
+
+Plataforma multi-cliente de bots de vendas no Telegram, em Python, rodando
+em **um único serviço** (um único processo) na Railway — capaz de hospedar
+**milhares de bots de clientes** sem precisar criar um serviço novo para
+cada cliente.
+
+A dona da plataforma tem um **bot principal**. O cliente conversa com esse
+bot e cria o bot dele (com o token que ele mesmo gera no BotFather). Ao
+criar, ele ganha **5 minutos de teste grátis com acesso total** ao bot
+dele — `/start`, `/admin`, personalizar e até vender — para ver se gostou.
+Passados os 5 minutos sem pagar, o bot **trava por completo** (não vende,
+o dono não mexe em nada, clientes finais também bloqueados) e só volta
+quando ele paga **uma taxa única de ativação permanente** (padrão
+**R$ 10,00**, editável pela dona; se o valor mudar, quem ainda não pagou
+vê o valor novo nos lembretes e no próximo Pix gerado). Pagou uma vez,
+nunca mais paga: sem mensalidade, bot online para sempre dentro da mesma
+plataforma. Cada cliente configura tudo sozinho no próprio bot:
+produtos, estoque, preços e a conta Pix dele. Uma pessoa pode ter
+**quantos bots quiser** — cada bot paga a sua própria taxa única.
+
+---
+
+## Tipos de bot
+
+Cada bot de cliente é montado combinando módulos:
+
+| Módulo | O que faz |
+| --- | --- |
+| **Store** | Loja de telas/streaming/assinaturas, com estoque e entrega **manual ou automática** |
+| **Recargas** | Recarga de celular (Vivo, Claro, Tim etc.), sem estoque — o cliente final informa o número |
+| **Gigas** | Venda de pacotes de dados/gigas |
+| **SIM** | Números virtuais, com operadoras e nome/valor personalizáveis |
+
+Combinações prontas oferecidas na criação, por exemplo:
+
+- só **Store**
+- só **Recargas**
+- só **Gigas**
+- só **SIM**
+- **trio**: Recargas + Gigas + SIM
+- **completo**: os quatro módulos juntos
+
+---
+
+## Arquitetura
+
+- **Um processo só.** O `main.py` sobe um servidor HTTP que atende o bot
+  principal e **todos** os bots dos clientes ao mesmo tempo. Não existe um
+  serviço/processo por cliente.
+- **Webhook multiplexado.** O Telegram entrega as mensagens de cada bot
+  numa rota própria, identificada por um segredo:
+  - Bot principal: `POST /webhook/master/<segredo>`
+  - Bot de cada cliente: `POST /webhook/tenant/<id>/<segredo>`
+  - Saúde do serviço: `GET /health`
+- **SQLite em modo WAL**, gravado na pasta `DATA_DIR` (na Railway, o volume
+  montado em `/data`). Todas as tabelas de clientes carregam `tenant_id`,
+  então os dados de cada cliente ficam isolados: produtos, estoque,
+  carteira/saldo e configuração Pix de um não aparecem para o outro.
+- **Segredos criptografados.** Os tokens dos bots dos clientes e as
+  credenciais Pix deles são guardados no banco **criptografados com
+  Fernet** (biblioteca `cryptography`), usando a chave `ENCRYPTION_KEY`.
+  Quem olhar o banco não vê token nem credencial em texto puro.
+- **Polling só para teste local.** Em produção é sempre webhook. O modo
+  polling existe apenas para desenvolver/testar na sua máquina, sem
+  precisar de URL pública.
+
+---
+
+## Fluxo do cliente
+
+1. **Canal obrigatório** — ao abrir o bot principal, o cliente precisa
+   entrar no canal de notificações da plataforma antes de usar os botões.
+   O bot confere se ele é membro do canal. Na **primeira vez** que ele
+   passa na verificação, o canal recebe um post de "novo usuário" com
+   nome/@ e data/hora (uma única vez por usuário).
+2. **Wizard de criação** — passo a passo guiado:
+   - instruções para criar o bot no **@BotFather** (o username precisa
+     terminar em `bot`);
+   - colar o **token** do bot criado;
+   - escolher o **tipo** do bot (store/recarga/gigas/sim e combinações);
+   - informar o **nome de vendas** do bot;
+   - enviar uma **imagem** opcional (usada como boas-vindas do bot — veja
+     as limitações abaixo);
+   - informar um **@ de suporte** opcional (para tickets/atendimento).
+3. **Teste grátis de 5 minutos** — assim que o token é conectado, começa o
+   teste com **acesso total** ao bot dele (vender, `/admin`, personalizar).
+   O dono vê o horário em que o teste termina e recebe um aviso quando
+   falta 1 minuto.
+4. **Trava + lembretes** — acabou o teste sem pagar, o bot trava por
+   completo. Chega lembrete no bot principal **no fim do teste, 1h depois
+   e então a cada 24h** (intervalo editável no ADM da dona, em
+   **⏰ Lembretes**), sempre com o valor atual da taxa, as instruções de
+   pagamento único/permanente e dois botões: **Pagar agora** (gera o Pix
+   no bot principal) e **Desistir e excluir a criação** (para os lembretes;
+   voltar depois com o mesmo bot não ganha outro teste grátis).
+5. **Pagamento da taxa única** — Pix da taxa de ativação (padrão R$ 10,00)
+   pelos mesmos gateways: **Mercado Pago, MisticPay ou WyzeCash**. Pode
+   pagar durante ou depois do teste. É **uma vez só, permanente**: sem
+   mensalidade.
+6. **Ativação automática** — pagou, o bot dele ativa na hora, para sempre.
+   O canal de notificações recebe um post bonito de "novo bot contratado",
+   com tipo do bot, data e hora. **Só dois eventos postam no canal:**
+   usuário novo que passou na verificação e contratação com taxa paga.
+   Criar bot/iniciar teste não posta, e ativação manual gratuita
+   (cortesia) também não.
+7. **PDF de instruções** — o cliente recebe um PDF por tipo de bot,
+   explicando como usar o bot (`/start` para os clientes dele e `/admin`
+   para ele administrar produtos, estoque e Pix).
+
+---
+
+## ADM da dona (bot principal)
+
+Quem tem o ID em `MASTER_ADMIN_ID` acessa o painel administrativo no bot
+principal:
+
+- **Usuários** — todo mundo que já passou pelo bot principal.
+- **Clientes** — quem já pagou e tem bot ativo.
+- **Banidos** — usuários/bots banidos.
+- **Ativar / desativar** um bot de cliente (suspender temporariamente).
+- **Revogar** um bot: ele sai da plataforma (o token continua sendo do
+  cliente e pode funcionar em outro lugar, mas **não neste painel**; para
+  voltar, ele precisa criar e pagar de novo).
+- **Banir** cliente ou bot.
+- **Editar a taxa** de ativação (valor padrão inicial vem de
+  `ACTIVATION_FEE_CENTS`). O valor novo vale também para quem já criou o
+  bot e ainda não pagou.
+- **Gateway da taxa** — escolher/configurar Mercado Pago, MisticPay ou
+  WyzeCash para receber a taxa no bot principal.
+- **Lembretes** — intervalo (em horas) dos lembretes de pagamento depois
+  do fim do teste grátis e do lembrete de 1h (padrão: 24h).
+- **Ativação manual gratuita** — liberar um bot sem pagamento (cortesia,
+  teste, parceria etc.). Não posta no canal (só contratação paga posta).
+- **Backup geral** — gerar na hora um ZIP com o banco completo de todos
+  os clientes (veja a seção Backup abaixo), ligar/desligar e mudar o
+  horário do backup automático diário, e restaurar um backup.
+- Suspender/revogar/banir prevalecem sobre teste grátis e pagamento;
+  reativar um bot suspenso durante o teste volta para "aguardando
+  pagamento" (não vira ativação gratuita).
+
+---
+
+## Backup geral, automático e restauração
+
+No ADM do bot principal, em **🗄️ Backup geral**:
+
+- **📥 Gerar backup agora** — o bot envia na hora um arquivo
+  `backup-painel-AAAAMMDD-HHMMSS.zip` (horário de Brasília) com o banco
+  SQLite completo e consistente (cópia via backup API do SQLite),
+  `manifest.json` e um `LEIA-ME.txt`. **É sigiloso**: contém os dados de
+  todos os clientes. Não compartilhe.
+- **🔔 Backup automático** — ligado por padrão: todo dia às **21:00**
+  (America/Sao_Paulo) o bot principal envia o backup geral para a dona
+  (`MASTER_ADMIN_ID`). Dá para **desligar/ligar** e **mudar o horário**
+  no ADM. Envia uma vez por dia (se o serviço subir depois do horário,
+  envia no mesmo dia); se o envio falhar, tenta de novo após 30 minutos.
+- **♻️ Restaurar backup** — envie o ZIP do backup no ADM; o painel valida
+  o arquivo (formato, integridade do banco, tabelas e se a chave
+  descriptografa os tokens), mostra um resumo e pede **confirmação
+  explícita**. Antes de substituir, salva um backup do estado atual em
+  `backups/` dentro do volume (`/data/backups/pre-restauracao-*.zip`).
+  Nada é alterado até confirmar, e cancelar não mexe em nada.
+
+**Chave de criptografia no backup:** se a chave vive em arquivo
+(`encryption.key` no `DATA_DIR`, quando `ENCRYPTION_KEY` não é definida),
+ela vai **dentro** do ZIP. Se a chave vem da variável `ENCRYPTION_KEY`,
+ela **não** entra no backup — o `LEIA-ME.txt` avisa que o valor precisa
+ser guardado à parte; sem a chave certa, os tokens/credenciais do banco
+não descriptografam e a restauração é recusada.
+
+**Limites do Telegram:** enviar documento pelo bot aceita até ~50 MB e
+baixar arquivo enviado aceita até 20 MB. Se o backup passar disso, o
+envio/restauração pelo Telegram falha (o automático registra o erro e
+tenta de novo); nesse caso, copie o banco direto do volume `/data`.
+
+---
+
+## Pix
+
+Somente três gateways são suportados:
+
+- **MisticPay**
+- **Mercado Pago**
+- **WyzeCash**
+
+**Cada cliente configura a própria conta** de pagamento dentro do bot
+dele — o dinheiro das vendas dele cai direto na conta dele. As credenciais
+ficam criptografadas no banco (Fernet). A taxa de ativação do bot
+principal usa os **mesmos três gateways** (Mercado Pago, MisticPay ou
+WyzeCash), na conta configurada pela dona no ADM do bot principal
+(**🏦 Gateway da taxa**).
+
+---
+
+## Deploy na Railway (passo a passo)
+
+### 1. Criar o repositório no GitHub
+
+1. No GitHub, crie um **repositório novo e vazio** (privado), sem README.
+2. Suba o código deste projeto para ele (pelo site do GitHub, com
+   "uploading an existing file", ou via `git push`).
+
+> Nunca suba o arquivo `.env` nem o banco `.db` para o GitHub — o
+> `.gitignore` já bloqueia isso.
+
+### 2. Criar o bot principal e o canal no Telegram
+
+1. Fale com o **@BotFather**, crie o bot principal e guarde o **token**.
+2. Crie o **canal de notificações** (público, para ter link `t.me/...`).
+3. Adicione o **bot principal como administrador do canal**. Isso é
+   obrigatório: é assim que ele consegue **verificar se o cliente entrou
+   no canal** e **postar as notificações** (usuário novo verificado e
+   "novo bot contratado" de quem pagou a taxa — só esses dois).
+4. Anote o **ID do canal** (começa com `-100...`) e o **link** dele.
+
+### 3. Criar o projeto na Railway
+
+1. Na Railway: **New Project → Deploy from GitHub repo** e escolha o
+   repositório criado no passo 1. A Railway lê o `railway.json` e builda
+   pelo `Dockerfile` automaticamente.
+2. No serviço criado, adicione um **Volume** e monte em **`/data`**
+   (Settings → Volumes → Mount Path: `/data`). É lá que fica o banco de
+   dados — sem volume, os dados somem a cada deploy.
+3. Em **Settings → Networking**, clique em **Generate Domain** para gerar
+   o domínio público do serviço.
+
+### 4. Configurar as variáveis
+
+No serviço, em **Variables**, cadastre (veja também o `.env.example`):
+
+| Variável | Valor |
+| --- | --- |
+| `MASTER_BOT_TOKEN` | Token do bot principal (BotFather) |
+| `MASTER_ADMIN_ID` | Seu ID numérico do Telegram |
+| `DATA_DIR` | `/data` |
+| `PUBLIC_URL` | `https://` + domínio gerado, **sem barra no final** |
+| `ENCRYPTION_KEY` | Chave Fernet gerada por você (veja abaixo) |
+| `CHANNEL_ID` | ID do canal (começa com `-100`) |
+| `CHANNEL_URL` | Link do canal, ex.: `https://t.me/seucanal` |
+| `ACTIVATION_FEE_CENTS` | `1000` (= R$ 10,00) |
+
+A `PORT` a Railway define sozinha — não precisa cadastrar.
+
+Gere a `ENCRYPTION_KEY` uma única vez, no seu computador:
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+### 5. Conferir se subiu
+
+1. Aguarde o deploy terminar e abra `https://SEU-DOMINIO/health` no
+   navegador — deve responder OK.
+2. Abra o bot principal no Telegram, envie `/start` e teste o fluxo:
+   entrar no canal → criar um bot de teste → pagar/ativar.
+3. Confira se os posts de "novo usuário" e "novo bot contratado"
+   apareceram no canal, e teste **ADM → 🗄️ Backup geral → Gerar backup
+   agora**.
+
+Pronto: a partir daí, cada cliente novo entra sozinho pelo bot principal,
+sem você precisar criar serviço, subir código ou mexer na Railway.
+
+---
+
+## Rodar localmente / testes
+
+Requisitos: Python 3.12+.
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env   # preencha os valores (use um bot de teste!)
+python main.py
+```
+
+Localmente, sem URL pública, use o modo **polling** (só para teste). Em
+produção, sempre webhook com `PUBLIC_URL` configurada.
+
+Testes automatizados:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+(Se o `pytest` estiver instalado, `python -m pytest` também funciona.)
+
+---
+
+## Limitações honestas
+
+- **Foto de perfil do bot:** a Bot API do Telegram nem sempre permite
+  trocar a foto de perfil de um bot programaticamente. Por isso, a imagem
+  enviada pelo cliente no wizard vira a **imagem de boas-vindas** do bot
+  dele, e o PDF de instruções mostra como ele mesmo troca a foto no
+  BotFather (`/setuserpic`), se quiser.
+- **Escala:** um único serviço aguenta muitos bots (o trabalho pesado é
+  responder mensagens, que é leve). Se a plataforma crescer muito — muitos
+  milhares de bots ativos ao mesmo tempo — o caminho é **aumentar os
+  recursos (CPU/memória) do serviço** na Railway. Não é preciso criar um
+  serviço por cliente.
+- **Backup é essencial:** o painel já envia o **backup geral automático**
+  todo dia (padrão 21:00, configurável no ADM) e permite gerar/restaurar
+  pelo bot principal — guarde esses arquivos em lugar seguro, fora da
+  Railway também. Sem a chave de criptografia certa, os tokens e
+  credenciais guardados no banco **não descriptografam**: se você usa a
+  variável `ENCRYPTION_KEY`, guarde o valor dela à parte do backup; trocar
+  a chave com dados já gravados quebra o acesso a eles.
+
+---
+
+## Estrutura do projeto
+
+```
+painel-central-bots/
+├── main.py            # ponto de entrada (sobe o servidor)
+├── painel/            # código da plataforma
+├── tests/             # testes automatizados
+├── requirements.txt   # dependências Python
+├── Dockerfile         # imagem usada pela Railway
+├── railway.json       # configuração de deploy da Railway
+├── .env.example       # modelo das variáveis de ambiente
+└── README.md          # este arquivo
+```

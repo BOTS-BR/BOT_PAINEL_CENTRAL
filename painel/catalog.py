@@ -1,0 +1,54 @@
+"""Tipos de bot, módulos combináveis e catálogo inicial de cada módulo."""
+
+MODULES = {
+    "store": "🛍️ Store (telas, streaming, assinaturas)",
+    "recarga": "📱 Recargas de crédito",
+    "gigas": "🌐 Gigas de internet",
+    "sim": "📲 SIM / números virtuais",
+}
+
+BOT_TYPES = {
+    "store": (["store"], "🛍️ Bot Store"),
+    "recarga": (["recarga"], "📱 Bot de Recargas"),
+    "gigas": (["gigas"], "🌐 Bot de Gigas"),
+    "sim": (["sim"], "📲 Bot SIM / Números Virtuais"),
+    "trio": (["recarga", "gigas", "sim"], "🔥 Trio: Recargas + Gigas + SIM"),
+    "completo": (["store", "recarga", "gigas", "sim"], "👑 Completo: todos os módulos"),
+}
+
+OPERATORS = ["Vivo", "Claro", "Tim"]
+
+
+def modules_label(modules):
+    return " + ".join(MODULES.get(m, m).split(" ", 1)[-1].split(" (")[0] for m in modules)
+
+
+def seed_catalog(db, tenant_id, modules):
+    """Produtos iniciais editáveis pelo dono (sem estoque)."""
+    rows = []
+    if "store" in modules:
+        for cat in ("🎬 Streaming", "🎵 Música", "🎮 Jogos", "🎁 Gift Cards"):
+            rows.append(("store", cat, f"Exemplo {cat.split(' ', 1)[-1]} — edite no /admin",
+                         "Produto de exemplo. Edite nome, preço e adicione estoque no /admin.",
+                         1000, "auto", "", "", 0, 0))
+    if "recarga" in modules:
+        for op in OPERATORS:
+            for value in (1000, 1500, 2000, 3000, 5000):
+                rows.append(("recarga", op, f"Recarga {op} R$ {value // 100}",
+                             "Crédito direto no número informado.", value, "manual",
+                             op, "30 dias", value, 1))
+    if "gigas" in modules:
+        for op in OPERATORS:
+            for name, price, validity in (("5GB", 590, "24 horas"), ("15GB", 890, "15 dias"),
+                                          ("30GB", 1690, "30 dias"), ("60GB", 2290, "30 dias")):
+                rows.append(("gigas", op, f"{op} {name}", "Pacote de internet móvel.",
+                             price, "manual", op, validity, 0, 1))
+    if "sim" in modules:
+        for op in OPERATORS:
+            rows.append(("sim", op, f"SIM {op} — número virtual",
+                         "Nome e valor personalizáveis no /admin.", 1500, "manual",
+                         op, "30 dias", 0, 1))
+    for module, cat, name, desc, price, delivery, op, validity, recharge, active in rows:
+        db.x("INSERT INTO products(tenant_id,module,category,name,description,price,delivery,"
+             "operator,validity,recharge_amount,active) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+             (tenant_id, module, cat, name, desc, price, delivery, op, validity, recharge, active))

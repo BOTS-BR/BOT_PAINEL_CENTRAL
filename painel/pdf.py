@@ -1,0 +1,458 @@
+"""Geração do PDF de instruções do bot contratado.
+
+O documento é montado com reportlab, em português, usando a fonte padrão
+Helvetica. Todo o texto é compatível com latin-1 (acentos do português
+incluídos), para não quebrar nenhum caractere no PDF.
+"""
+
+from __future__ import annotations
+
+import io
+from datetime import date
+from xml.sax.saxutils import escape
+
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_LEFT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import cm
+from reportlab.platypus import (
+    HRFlowable,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
+
+__all__ = ["make_instructions_pdf"]
+
+# Ordem fixa de apresentação dos módulos no documento.
+_ORDEM_MODULOS = ("store", "recarga", "gigas", "sim")
+
+_NOMES_MODULOS = {
+    "store": "Store (loja de produtos e telas)",
+    "recarga": "Recargas",
+    "gigas": "Gigas (internet)",
+    "sim": "SIM (números virtuais)",
+}
+
+_COR_PRINCIPAL = colors.HexColor("#14532d")
+_COR_DESTAQUE = colors.HexColor("#16a34a")
+_COR_TEXTO = colors.HexColor("#1f2937")
+_COR_SUAVE = colors.HexColor("#4b5563")
+_COR_FUNDO = colors.HexColor("#ecfdf5")
+_COR_LINHA = colors.HexColor("#bbf7d0")
+
+
+def _seguro(texto) -> str:
+    """Texto do usuário seguro para Helvetica/latin-1 e para o Paragraph."""
+    texto = str(texto or "")
+    texto = (
+        texto.replace("\u2014", "-")
+        .replace("\u2013", "-")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+        .replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u2026", "...")
+        .replace("\u2192", "->")
+    )
+    # Remove qualquer caractere fora do latin-1 (ex.: emojis no nome do bot).
+    texto = texto.encode("latin-1", "ignore").decode("latin-1")
+    texto = " ".join(texto.split())
+    return escape(texto)
+
+
+def _estilos():
+    return {
+        "titulo": ParagraphStyle(
+            "titulo",
+            fontName="Helvetica-Bold",
+            fontSize=22,
+            leading=26,
+            textColor=colors.white,
+            alignment=TA_LEFT,
+        ),
+        "subtitulo": ParagraphStyle(
+            "subtitulo",
+            fontName="Helvetica",
+            fontSize=12,
+            leading=16,
+            textColor=colors.white,
+            alignment=TA_LEFT,
+        ),
+        "h1": ParagraphStyle(
+            "h1",
+            fontName="Helvetica-Bold",
+            fontSize=15,
+            leading=19,
+            textColor=_COR_PRINCIPAL,
+            spaceBefore=16,
+            spaceAfter=6,
+            keepWithNext=True,
+        ),
+        "h2": ParagraphStyle(
+            "h2",
+            fontName="Helvetica-Bold",
+            fontSize=12,
+            leading=15,
+            textColor=_COR_TEXTO,
+            spaceBefore=10,
+            spaceAfter=4,
+            keepWithNext=True,
+        ),
+        "corpo": ParagraphStyle(
+            "corpo",
+            fontName="Helvetica",
+            fontSize=10.5,
+            leading=15,
+            textColor=_COR_TEXTO,
+            spaceAfter=6,
+        ),
+        "item": ParagraphStyle(
+            "item",
+            fontName="Helvetica",
+            fontSize=10.5,
+            leading=15,
+            textColor=_COR_TEXTO,
+            leftIndent=14,
+            firstLineIndent=0,
+            bulletIndent=4,
+            spaceAfter=3,
+        ),
+        "nota": ParagraphStyle(
+            "nota",
+            fontName="Helvetica-Oblique",
+            fontSize=10,
+            leading=14,
+            textColor=_COR_SUAVE,
+            spaceAfter=6,
+        ),
+    }
+
+
+def _secao(estilos, titulo, intro=None):
+    elementos = [Paragraph(titulo, estilos["h1"])]
+    elementos.append(
+        HRFlowable(width="100%", thickness=1, color=_COR_LINHA, spaceAfter=8)
+    )
+    if intro:
+        elementos.append(Paragraph(intro, estilos["corpo"]))
+    return elementos
+
+
+def _itens(estilos, itens):
+    return [
+        Paragraph(item, estilos["item"], bulletText="-") for item in itens
+    ]
+
+
+def _subsecao(estilos, titulo, itens):
+    return [Paragraph(titulo, estilos["h2"])] + _itens(estilos, itens)
+
+
+# ---------------------------------------------------------------------------
+# Conteúdo de cada módulo: (intro, itens do cliente /start, itens do dono /admin)
+# ---------------------------------------------------------------------------
+
+_CONTEUDO = {
+    "store": (
+        "A loja vende produtos digitais, como telas, contas e assinaturas, "
+        "organizados por categorias e com estoque próprio.",
+        [
+            "No /start, toque em <b>Store</b> (ou <b>Loja</b>) e escolha uma <b>categoria</b>.",
+            "Dentro da categoria, escolha o <b>produto</b> e, quando houver, o plano ou a variação (por exemplo, 30, 60 ou 90 dias).",
+            "Confira a descrição, o preço e se há estoque antes de confirmar a compra.",
+            "Pague com o <b>saldo da carteira</b> ou gere um <b>Pix</b> na hora da compra.",
+            "Na <b>entrega automática</b>, o produto (login, tela, link ou código) é enviado no próprio bot logo após a confirmação do pagamento.",
+            "Na <b>entrega manual</b>, o pedido fica aguardando e você recebe o produto pelo bot assim que o dono entregar.",
+            "Acompanhe tudo em <b>Meus pedidos</b> e no <b>Histórico</b>.",
+        ],
+        [
+            "Em <b>/admin</b>, abra <b>Store</b> e crie primeiro as <b>categorias</b> (criar, editar e excluir).",
+            "Depois cadastre os <b>produtos</b> de cada categoria: nome, descrição, preço e variações, se houver.",
+            "Em <b>Estoque</b>, adicione os itens de cada produto, um por linha (login, tela, link ou código).",
+            "Escolha a entrega de cada produto: <b>automática</b> (o bot envia um item do estoque ao confirmar o pagamento) ou <b>manual</b> (você envia depois da venda).",
+            "Ative ou desative categorias e produtos quando quiser pausar as vendas sem apagar nada.",
+            "Em <b>Pedidos</b>, veja os pedidos pendentes, faça a entrega manual, conclua ou cancele quando necessário.",
+            "Reponha o estoque antes que ele acabe: produto sem estoque não vende na entrega automática.",
+        ],
+    ),
+    "recarga": (
+        "Recargas de celular das operadoras Vivo, Claro e Tim. Não há estoque: "
+        "o cliente informa o número e você faz a recarga após o pagamento.",
+        [
+            "No /start, toque em <b>Recarga</b> e escolha a <b>operadora</b>: Vivo, Claro ou Tim.",
+            "Escolha o <b>plano</b> ou o valor da recarga.",
+            "Informe o <b>número</b> que vai receber a recarga, com DDD, e confira com atenção antes de confirmar.",
+            "Pague com o <b>saldo da carteira</b> ou com <b>Pix</b>.",
+            "Aguarde a conclusão: o bot avisa quando a recarga for feita, e o pedido fica no <b>Histórico</b>.",
+            "Se o número estiver errado ou algo der problema, chame o <b>Suporte</b> pelo próprio bot.",
+        ],
+        [
+            "Em <b>/admin</b>, abra <b>Recargas</b> e cadastre os <b>planos</b> de cada operadora (Vivo, Claro e Tim): valor da recarga e preço de venda.",
+            "Ative ou desative planos quando os valores mudarem ou quando quiser pausar uma operadora.",
+            "Em <b>Pedidos</b>, cada venda mostra operadora, plano e o número informado pelo cliente.",
+            "Faça a recarga no número indicado e toque em <b>Concluir pedido</b>: o cliente é avisado pelo bot.",
+            "Se não for possível recarregar (número errado, operadora fora do ar), toque em <b>Cancelar pedido</b> e avise o cliente pelo suporte.",
+            "Confira os pedidos pendentes com frequência para ninguém ficar esperando.",
+        ],
+    ),
+    "gigas": (
+        "Pacotes de internet móvel (gigas) ativados no número do cliente.",
+        [
+            "No /start, toque em <b>Gigas</b> e veja os <b>planos de internet</b> disponíveis, com quantidade de gigas, validade e preço.",
+            "Escolha o plano ideal e informe o <b>número</b> que vai receber os gigas, com DDD.",
+            "Confira o número e o plano antes de confirmar a compra.",
+            "Pague com o <b>saldo da carteira</b> ou com <b>Pix</b> e aguarde a ativação.",
+            "O bot avisa quando os gigas forem ativados, e o pedido fica no <b>Histórico</b>.",
+        ],
+        [
+            "Em <b>/admin</b>, abra <b>Gigas</b> e cadastre os <b>planos de internet</b>: operadora, quantidade de gigas, validade e preço de venda.",
+            "Edite preços e validade quando a operadora mudar as condições, e ative ou desative planos conforme a disponibilidade.",
+            "Em <b>Pedidos</b>, veja o plano comprado e o número informado pelo cliente.",
+            "Ative os gigas no número indicado e toque em <b>Concluir pedido</b> para avisar o cliente.",
+            "Se não for possível ativar, toque em <b>Cancelar pedido</b> e fale com o cliente pelo suporte.",
+        ],
+    ),
+    "sim": (
+        "Números virtuais (SIM) de várias operadoras, com nome e valor "
+        "definidos por você.",
+        [
+            "No /start, toque em <b>SIM</b> (números virtuais) e escolha a <b>operadora</b>.",
+            "Veja as opções disponíveis, com nome e valor de cada uma, e escolha a sua.",
+            "Pague com o <b>saldo da carteira</b> ou com <b>Pix</b>.",
+            "Na <b>entrega automática</b>, o número e os dados de acesso são enviados no bot logo após o pagamento.",
+            "Na <b>entrega manual</b>, aguarde o envio pelo bot após a confirmação do pedido.",
+            "Guarde os dados recebidos e consulte a compra quando quiser no <b>Histórico</b>.",
+        ],
+        [
+            "Em <b>/admin</b>, abra <b>SIM</b> e cadastre as <b>operadoras</b> que você vende.",
+            "Para cada opção, defina o <b>nome</b> e o <b>valor</b> do seu jeito: os dois são personalizáveis.",
+            "Escolha a entrega: <b>automática</b> (cadastre os números/dados em estoque para envio imediato) ou <b>manual</b> (você envia após cada venda).",
+            "Ative ou desative operadoras e opções sem estoque para evitar venda sem entrega.",
+            "Em <b>Pedidos</b>, acompanhe as vendas, faça as entregas manuais e conclua ou cancele quando necessário.",
+        ],
+    ),
+}
+
+
+def make_instructions_pdf(modules: list[str], bot_name: str, username: str) -> bytes:
+    """Gera o PDF de instruções do bot e devolve os bytes do arquivo.
+
+    modules: subconjunto de ['store', 'recarga', 'gigas', 'sim'].
+    """
+    if modules is None:
+        modules = []
+    pedidos = [str(m).strip().lower() for m in modules]
+    desconhecidos = [m for m in pedidos if m not in _ORDEM_MODULOS]
+    if desconhecidos:
+        raise ValueError(
+            "Módulo desconhecido: " + ", ".join(desconhecidos)
+            + ". Use apenas store, recarga, gigas e sim."
+        )
+    # Sem repetição e sempre na mesma ordem de apresentação.
+    selecionados = [m for m in _ORDEM_MODULOS if m in pedidos]
+
+    nome = _seguro(bot_name) or "Meu Bot"
+    usuario = _seguro(username).lstrip("@")
+    usuario_exibicao = f"@{usuario}" if usuario else ""
+    hoje = date.today().strftime("%d/%m/%Y")
+
+    estilos = _estilos()
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        leftMargin=2 * cm,
+        rightMargin=2 * cm,
+        topMargin=1.8 * cm,
+        bottomMargin=1.8 * cm,
+        title=f"Instruções do bot {nome}",
+        author=nome,
+    )
+
+    elementos = []
+
+    # Cabeçalho
+    linhas_cabecalho = [
+        [Paragraph("Instruções do seu bot", estilos["titulo"])],
+        [Paragraph(f"{nome} {usuario_exibicao}".strip(), estilos["subtitulo"])],
+    ]
+    if selecionados:
+        nomes = ", ".join(_NOMES_MODULOS[m] for m in selecionados)
+        linhas_cabecalho.append(
+            [Paragraph(f"Módulos contratados: {nomes}", estilos["subtitulo"])]
+        )
+    linhas_cabecalho.append(
+        [Paragraph(f"Gerado em {hoje}", estilos["subtitulo"])]
+    )
+    cabecalho = Table(linhas_cabecalho, colWidths=[doc.width])
+    cabecalho.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), _COR_PRINCIPAL),
+                ("LEFTPADDING", (0, 0), (-1, -1), 16),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 16),
+                ("TOPPADDING", (0, 0), (0, 0), 14),
+                ("BOTTOMPADDING", (0, -1), (-1, -1), 14),
+                ("TOPPADDING", (0, 1), (-1, -1), 2),
+                ("BOTTOMPADDING", (0, 0), (-1, -2), 2),
+                ("ROUNDEDCORNERS", [8, 8, 8, 8]),
+            ]
+        )
+    )
+    elementos.append(cabecalho)
+    elementos.append(Spacer(1, 14))
+    elementos.append(
+        Paragraph(
+            "Este guia explica, passo a passo, como configurar o seu bot e "
+            "como os seus clientes compram nele. Guarde este arquivo: ele "
+            "serve tanto para você, dono do bot, quanto para tirar dúvidas "
+            "do dia a dia.",
+            estilos["corpo"],
+        )
+    )
+
+    # Primeiros passos
+    elementos += _secao(estilos, "Primeiros passos (para o dono do bot)")
+    elementos += _itens(
+        estilos,
+        [
+            f"Abra o seu bot no Telegram{(' (' + usuario_exibicao + ')') if usuario_exibicao else ''} e envie <b>/start</b> para ver a loja como o cliente vê.",
+            "Envie <b>/admin</b> para abrir o painel do dono. É lá que você configura tudo; só você tem acesso a ele.",
+            "<b>Configure o Pix</b> no /admin antes de vender: escolha o seu provedor (MisticPay, Mercado Pago ou WyzeCash) e cole as credenciais da <b>sua</b> conta. O dinheiro das vendas cai direto na sua conta.",
+            "Confira o <b>suporte</b> no /admin: deixe o seu @ de atendimento cadastrado para o cliente conseguir falar com você.",
+            "Cadastre os produtos, planos e preços dos módulos contratados (detalhes nas próximas páginas).",
+            "Faça um <b>teste real</b>: deposite um valor pequeno via Pix, compre um item e confira a entrega e o histórico.",
+            "Só depois do teste, divulgue o link do bot para os clientes.",
+            "Nunca compartilhe o token do bot nem as credenciais do seu Pix com ninguém.",
+        ],
+    )
+
+    # Como o cliente usa
+    elementos += _secao(
+        estilos,
+        "Como o cliente compra (/start)",
+        "Ao enviar /start, o cliente vê o menu principal com os módulos "
+        "contratados e os botões abaixo:",
+    )
+    elementos += _itens(
+        estilos,
+        [
+            "<b>Carteira</b>: mostra o saldo disponível para comprar sem gerar Pix a cada compra.",
+            "<b>Depositar</b>: gera um Pix para colocar saldo na carteira (veja a seção Carteira e depósito Pix).",
+            "<b>Histórico</b>: lista depósitos, compras e pedidos, com o status de cada um.",
+            "<b>Suporte</b>: abre um ticket para falar com você dentro do próprio bot.",
+            "Os botões dos módulos contratados (Store, Recarga, Gigas e/ou SIM), explicados um a um neste guia.",
+        ],
+    )
+
+    # Módulos contratados
+    for modulo in selecionados:
+        intro, itens_cliente, itens_dono = _CONTEUDO[modulo]
+        elementos += _secao(estilos, _NOMES_MODULOS[modulo], intro)
+        elementos += _subsecao(
+            estilos, "Para o cliente, no /start", itens_cliente
+        )
+        elementos += _subsecao(
+            estilos, "Para você, dono, no /admin", itens_dono
+        )
+
+    # Carteira e depósito Pix
+    elementos += _secao(estilos, "Carteira e depósito Pix")
+    elementos += _subsecao(
+        estilos,
+        "Para o cliente, no /start",
+        [
+            "Toque em <b>Carteira</b> para ver o saldo atual.",
+            "Toque em <b>Depositar</b>, informe o valor e o bot gera um <b>Pix copia e cola</b>.",
+            "Pague o Pix no aplicativo do banco dentro do prazo mostrado na tela.",
+            "Assim que o pagamento é confirmado, o saldo entra na carteira automaticamente e o bot avisa.",
+            "Com saldo na carteira, as compras são concluídas na hora, sem gerar um novo Pix.",
+            "Não pague o mesmo código duas vezes e guarde o comprovante até o saldo aparecer.",
+        ],
+    )
+    elementos += _subsecao(
+        estilos,
+        "Para você, dono, no /admin",
+        [
+            "Mantenha as credenciais do seu provedor Pix (MisticPay, Mercado Pago ou WyzeCash) sempre atualizadas no /admin.",
+            "Se trocar de conta ou de provedor, atualize as credenciais e faça um depósito de teste antes de divulgar.",
+            "Depósitos e compras aparecem no histórico do cliente; use essas informações para conferir qualquer dúvida de pagamento.",
+        ],
+    )
+
+    # Suporte e tickets
+    elementos += _secao(estilos, "Suporte e tickets")
+    elementos += _itens(
+        estilos,
+        [
+            "No /start, o cliente toca em <b>Suporte</b> e abre um <b>ticket</b> descrevendo o problema (pedido, pagamento, entrega).",
+            "Você recebe o ticket e responde pelo <b>/admin</b>; a resposta chega para o cliente no próprio bot.",
+            "Peça sempre o número do pedido ou a data da compra para localizar o caso no histórico.",
+            "Responda o quanto antes e feche o ticket quando o caso estiver resolvido.",
+            "Se você cadastrou um @ de suporte, o cliente também pode chamar nesse contato.",
+        ],
+    )
+
+    # Histórico
+    elementos += _secao(estilos, "Histórico e pedidos")
+    elementos += _itens(
+        estilos,
+        [
+            "No <b>Histórico</b> do /start, o cliente vê depósitos, compras e pedidos, do mais recente para o mais antigo.",
+            "Cada pedido mostra o que foi comprado, o valor, a data e o status (pendente, concluído ou cancelado).",
+            "No /admin, você acompanha os <b>pedidos pendentes</b> de todos os módulos e conclui ou cancela cada um.",
+            "Pedido pendente por muito tempo costuma ser entrega manual esquecida: confira essa lista todos os dias.",
+        ],
+    )
+
+    # Resumo de comandos e boas práticas
+    elementos += _secao(estilos, "Resumo dos comandos")
+    elementos += _itens(
+        estilos,
+        [
+            "<b>/start</b>: menu do cliente, com os módulos, carteira, histórico e suporte.",
+            "<b>/admin</b>: painel do dono, com configurações, Pix, produtos, planos, estoque, pedidos e tickets. Só você acessa.",
+        ],
+    )
+    elementos += _secao(estilos, "Boas práticas")
+    elementos += _itens(
+        estilos,
+        [
+            "Teste cada módulo depois de configurar e depois de qualquer mudança de preço ou de Pix.",
+            "Mantenha estoque, planos e preços sempre atualizados; desative o que estiver sem estoque.",
+            "Confira os pedidos pendentes e os tickets abertos todos os dias.",
+            "Guarde suas credenciais em segurança e nunca passe o token do bot para terceiros.",
+            "Boas vendas!",
+        ],
+    )
+
+    def _rodape(canvas, documento):
+        canvas.saveState()
+        canvas.setStrokeColor(_COR_LINHA)
+        canvas.setLineWidth(1)
+        canvas.line(
+            documento.leftMargin,
+            documento.bottomMargin - 14,
+            A4[0] - documento.rightMargin,
+            documento.bottomMargin - 14,
+        )
+        canvas.setFont("Helvetica", 8.5)
+        canvas.setFillColor(_COR_SUAVE)
+        canvas.drawString(
+            documento.leftMargin,
+            documento.bottomMargin - 28,
+            f"Instruções do bot {nome} {usuario_exibicao}".strip(),
+        )
+        canvas.drawRightString(
+            A4[0] - documento.rightMargin,
+            documento.bottomMargin - 28,
+            f"Página {documento.page}",
+        )
+        canvas.restoreState()
+
+    doc.build(elementos, onFirstPage=_rodape, onLaterPages=_rodape)
+    return buffer.getvalue()
