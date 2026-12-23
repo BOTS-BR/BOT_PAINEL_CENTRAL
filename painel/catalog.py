@@ -45,13 +45,21 @@ def seed_catalog(db, tenant_id, modules):
                 rows.append(("gigas", op, f"{op} {name}", "Pacote de internet móvel.",
                              price, "manual", op, validity, 0, 1))
     if "sim" in modules:
-        for op in OPERATORS:
-            rows.append(("sim", op, f"eSIM {op} — chip virtual",
-                         "Chip virtual (eSIM) da operadora, ativado por QR Code "
-                         "ou código de ativação. Só funciona em aparelhos "
-                         "compatíveis com eSIM.",
-                         1500, "manual", op, "30 dias", 0, 1))
+        for op, plans in (("Tim", (("35GB", 2990),)),
+                          ("Vivo", (("60GB", 3990), ("80GB", 4990))),
+                          ("Claro", (("100GB", 5990),))):
+            for plan, price in plans:
+                rows.append(("sim", op, f"eSIM {op} {plan} — 30 dias",
+                             f"Chip virtual (eSIM) {op} com {plan} por "
+                             "30 dias, ativado por QR Code ou código de "
+                             "ativação. DDDs disponíveis: informe o DDD "
+                             "desejado na compra (sujeito ao estoque). "
+                             "Só funciona em aparelhos compatíveis "
+                             "com eSIM. Preço editável no /admin.",
+                             price, "auto", op, "30 dias", 0, 1))
     for module, cat, name, desc, price, delivery, op, validity, recharge, active in rows:
+        db.x("INSERT OR IGNORE INTO categories(tenant_id,module,name,created_at) "
+             "VALUES(?,?,?,datetime('now'))", (tenant_id, module, cat))
         db.x("INSERT INTO products(tenant_id,module,category,name,description,price,delivery,"
              "operator,validity,recharge_amount,active) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
              (tenant_id, module, cat, name, desc, price, delivery, op, validity, recharge, active))

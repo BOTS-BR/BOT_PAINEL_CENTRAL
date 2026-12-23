@@ -255,7 +255,9 @@ do master nem a de outros clientes. A rota antiga compartilhada
   digitado por um estranho recebe uma resposta discreta, sem abrir
   painel nenhum. Os escopos são aplicados ao registrar o webhook/conectar
   o bot e, para bots já criados, na primeira interação do dono depois de
-  cada reinício do serviço.
+  cada reinício do serviço. O botão **ADM não aparece no `/start` de
+  ninguém** — nem da dona no bot principal, nem do dono no bot dele:
+  o acesso é só digitando `/admin` ou pelo botão **Menu** lateral.
 - **Textos espaçados e explicativos.** Boas-vindas do bot principal
   explicando a plataforma (escolher tipo → criar no BotFather → colar
   token → teste grátis → taxa única permanente), wizard de criação em
@@ -264,6 +266,67 @@ do master nem a de outros clientes. A rota antiga compartilhada
   curtos separados por linha em branco. O PDF de instruções traz o mesmo
   passo a passo de criação. Valores de taxa e tempo de teste são sempre
   lidos das configurações, nunca fixos no texto.
+
+---
+
+## Paridade com BOT_STORE e BOT_RECARGA_1 (bot do cliente)
+
+O bot de cada cliente replica as funções dos bots da dona
+(`BOTS-BR/BOT_STORE` e `BOTS-BR/BOT_RECARGA_1`, somente leitura como
+referência). Inventário completo, função a função, em
+`INVENTARIO-PARIDADE.md`. Resumo:
+
+- **Cliente final (`/start`)**: módulos Store/Recargas/Gigas/eSIM com
+  categorias, ⚡ Ofertas (promoções), 🔎 Buscar produto, 💰 Carteira
+  (saldo, depósito Pix com mínimo configurável, histórico, resgatar
+  brinde), compra com **saldo ou Pix direto** (sem depositar antes),
+  cupom de desconto, 🧾 Meus pedidos (detalhe com a entrega),
+  🧾 Histórico Pix, 📜 Regras (texto editável), 👤 Meu perfil
+  (inclui receber/parar anúncios) e 💬 Suporte com tickets por assunto
+  e conversa contínua. Canal obrigatório da loja opcional e modo
+  manutenção (loja fechada).
+- **ADM do dono (`/admin`, só dele)**: cada função com seu botão —
+  Pedidos (abas, detalhe, concluir, cancelar/reembolsar, reenviar
+  entrega), Tickets, Catálogo e categorias (CRUD por módulo), Produtos
+  com edição completa (nome, descrição, preço, promoção, bônus,
+  categoria, entrega auto/manual, operadora, validade, valor do
+  crédito, pedir dados do cliente, duplicar, excluir), Novo produto
+  guiado por botões, Estoque (adicionar, ver, apagar item, limpar,
+  importar/exportar TXT; eSIM por QR/código), Usuários e saldo (busca,
+  filtros, adicionar/remover saldo, mensagem, bloquear), Estatísticas,
+  Cupons, Brindes (gerar/publicar no canal), Pagamentos e gateways,
+  Canal de notificações (com teste), Canal obrigatório, Textos e
+  imagem (nome, boas-vindas com marcadores, regras, suporte),
+  Configurações (manutenção, depósito mínimo, comprovantes no canal),
+  Aviso aos clientes, Anúncios automáticos (canal ou privado opt-in,
+  por intervalo de horas), Backup da loja e Exportar catálogo.
+- **Tempo de teste ajustável** no ADM da dona e mensagem de tempo
+  restante do trial **separada** da mensagem do `/start` do dono.
+
+Segunda leva (prints dos bots da dona): **carteiras separadas por
+módulo** (Loja/Recargas/Gigas/eSIM, migração do saldo antigo para
+Store ou primeiro módulo), tela Adicionar saldo por carteira, compra
+com Pix direto/saldo do módulo/adicionar saldo, eSIM com planos por
+operadora (TIM 35GB, Vivo 60/80GB, Claro 100GB, preços editáveis),
+DDD desejado e entrega com número/SM-DP+/códigos/referência/QR,
+Minhas contratações por módulo, regras por assunto, Central de
+Atendimento (instruções, banner/GIF/vídeo, grupo de suporte),
+notificações de novo usuário verificado e pedido entregue com botão
+Abrir pedido, financeiro (Pix pendentes/pagos/arquivados, sequências,
+**saldo em dobro por faixas**), usuários verificados/ativos/recentes,
+pedidos por módulo com contadores, números bloqueados, automação de
+pedidos reais, resumo diário real com envio 23h55, personalização
+(botões do menu, tema Natal, divulgação de serviços/outros bots),
+ofertas relâmpago, operadoras, estoque geral por categoria e
+**backup criptografado do tenant** com restauração confirmada, chave
+de recuperação e automático diário às 03h (America/Sao_Paulo), sem
+credenciais de gateway e sem afetar outros tenants.
+
+Fora por decisão/regra: gateways além de MisticPay, Mercado Pago e
+WyzeCash; catálogo fixo de marcas do BOT_STORE (aqui o dono cria as
+categorias/produtos dele); notificações simuladas de vendas ("fake
+24h") e conclusão automática aleatória de pedidos — não replicados
+por serem simulação enganosa para os clientes.
 
 ---
 

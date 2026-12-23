@@ -70,6 +70,8 @@ class Ctx:
     photo_file_id: str = ""
     document_file_id: str = ""
     document_name: str = ""
+    animation_file_id: str = ""
+    video_file_id: str = ""
     tenant: object = None
     data: dict = field(default_factory=dict)
 
@@ -113,7 +115,10 @@ def parse_update(panel, client, update, tenant=None):
         callback=cb.get("data") or "", callback_id=cb.get("id") or "",
         message_id=int(msg.get("message_id") or 0), photo_file_id=photo,
         document_file_id=document.get("file_id", ""),
-        document_name=document.get("file_name", ""), tenant=tenant)
+        document_name=document.get("file_name", ""),
+        animation_file_id=(msg.get("animation") or {}).get("file_id", ""),
+        video_file_id=(msg.get("video") or {}).get("file_id", ""),
+        tenant=tenant)
 
 
 def qr_png(copy_paste):

@@ -44,12 +44,13 @@ CREATE TABLE IF NOT EXISTS sessions(
   state TEXT DEFAULT '', data TEXT DEFAULT '{}', updated_at TEXT,
   PRIMARY KEY(scope,tenant_id,tg_id));
 CREATE TABLE IF NOT EXISTS wallets(
-  tenant_id INTEGER NOT NULL, user_id INTEGER NOT NULL, balance INTEGER DEFAULT 0,
-  PRIMARY KEY(tenant_id,user_id));
+  tenant_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+  module TEXT NOT NULL DEFAULT 'store', balance INTEGER DEFAULT 0,
+  PRIMARY KEY(tenant_id,user_id,module));
 CREATE TABLE IF NOT EXISTS ledger(
   id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL,
   user_id INTEGER NOT NULL, amount INTEGER NOT NULL, reason TEXT DEFAULT '',
-  ref TEXT UNIQUE, created_at TEXT);
+  ref TEXT UNIQUE, created_at TEXT, module TEXT DEFAULT 'store');
 CREATE TABLE IF NOT EXISTS products(
   id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL,
   module TEXT NOT NULL, category TEXT DEFAULT '', name TEXT NOT NULL,
@@ -84,6 +85,41 @@ CREATE TABLE IF NOT EXISTS tickets(
 CREATE TABLE IF NOT EXISTS ticket_messages(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER NOT NULL,
   sender_id INTEGER NOT NULL, text TEXT DEFAULT '', created_at TEXT);
+CREATE TABLE IF NOT EXISTS categories(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL,
+  module TEXT NOT NULL, name TEXT NOT NULL, active INTEGER DEFAULT 1,
+  sort INTEGER DEFAULT 0, created_at TEXT,
+  UNIQUE(tenant_id,module,name));
+CREATE INDEX IF NOT EXISTS idx_categories ON categories(tenant_id,module,active);
+CREATE TABLE IF NOT EXISTS tenant_users(
+  tenant_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+  username TEXT DEFAULT '', first_name TEXT DEFAULT '',
+  banned INTEGER DEFAULT 0, first_seen TEXT, last_seen TEXT,
+  PRIMARY KEY(tenant_id,user_id));
+CREATE TABLE IF NOT EXISTS coupons(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL,
+  code TEXT NOT NULL, kind TEXT DEFAULT 'percent', value INTEGER NOT NULL,
+  max_uses INTEGER DEFAULT 0, uses INTEGER DEFAULT 0,
+  active INTEGER DEFAULT 1, created_at TEXT,
+  UNIQUE(tenant_id,code));
+CREATE TABLE IF NOT EXISTS announcements(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL,
+  title TEXT DEFAULT '', text TEXT NOT NULL, destination TEXT DEFAULT 'channel',
+  interval_hours INTEGER DEFAULT 24, active INTEGER DEFAULT 1,
+  last_sent_at TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS blocked_numbers(
+  tenant_id INTEGER NOT NULL, phone TEXT NOT NULL, created_at TEXT,
+  expires_at TEXT, reason TEXT DEFAULT '',
+  PRIMARY KEY(tenant_id,phone));
+CREATE TABLE IF NOT EXISTS gift_redemptions(
+  gift_id INTEGER NOT NULL, tenant_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL, created_at TEXT,
+  PRIMARY KEY(gift_id,user_id));
+CREATE TABLE IF NOT EXISTS gift_codes(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL,
+  code TEXT NOT NULL, amount INTEGER NOT NULL,
+  status TEXT DEFAULT 'available', redeemed_by INTEGER, created_at TEXT,
+  redeemed_at TEXT, UNIQUE(tenant_id,code));
 """
 
 
@@ -176,6 +212,61 @@ class DB:
             # quem já existia não gera post retroativo de "usuário novo"
             self.conn.execute(
                 "UPDATE users SET channel_notified_at=created_at")
+        # paridade BOT_STORE/BOT_RECARGA_1: colunas novas em tabelas antigas
+        extra_cols = {
+            "products": (("promo_price", "INTEGER DEFAULT 0"),
+                         ("bonus_text", "TEXT DEFAULT ''"),
+                         ("ask_info", "TEXT DEFAULT ''")),
+            "blocked_numbers": (("expires_at", "TEXT"),
+                                ("reason", "TEXT DEFAULT ''")),
+            "gift_codes": (("max_uses", "INTEGER DEFAULT 1"),
+                           ("uses", "INTEGER DEFAULT 0"),
+                           ("module", "TEXT DEFAULT 'store'")),
+            "tenant_users": (("announce_optin", "INTEGER DEFAULT 1"),
+                             ("verified_at", "TEXT")),
+            "ledger": (("module", "TEXT DEFAULT 'store'"),),
+            "orders": (("coupon_code", "TEXT DEFAULT ''"),
+                       ("discount", "INTEGER DEFAULT 0"),
+                       ("payment_method", "TEXT DEFAULT 'saldo'")),
+            "payments": (("wallet_module", "TEXT DEFAULT 'store'"),
+                         ("product_id", "INTEGER"),
+                         ("phone", "TEXT DEFAULT ''"),
+                         ("coupon_code", "TEXT DEFAULT ''"),
+                         ("discount", "INTEGER DEFAULT 0"),
+                         ("order_id", "INTEGER")),
+            "tickets": (("subject", "TEXT DEFAULT ''"),),
+        }
+        for table, cols in extra_cols.items():
+            have = {r[1] for r in
+                    self.conn.execute(f"PRAGMA table_info({table})")}
+            for col, ddl in cols:
+                if have and col not in have:
+                    self.conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        wcols = {r[1] for r in self.conn.execute("PRAGMA table_info(wallets)")}
+        if wcols and "module" not in wcols:
+            # carteiras separadas por módulo: saldo antigo vai para Store
+            # (ou para o primeiro módulo do bot, se não tiver Store)
+            self.conn.execute("""
+                CREATE TABLE wallets_new(
+                  tenant_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+                  module TEXT NOT NULL DEFAULT 'store',
+                  balance INTEGER DEFAULT 0,
+                  PRIMARY KEY(tenant_id,user_id,module))""")
+            self.conn.execute("""
+                INSERT INTO wallets_new(tenant_id,user_id,module,balance)
+                SELECT w.tenant_id,w.user_id,
+                  CASE WHEN t.modules LIKE '%store%' THEN 'store'
+                       ELSE substr(t.modules,1,instr(t.modules||',',',')-1)
+                  END, w.balance
+                FROM wallets w LEFT JOIN tenants t ON t.id=w.tenant_id""")
+            self.conn.execute("DROP TABLE wallets")
+            self.conn.execute("ALTER TABLE wallets_new RENAME TO wallets")
+        # categorias de verdade: semeia a partir das categorias dos produtos
+        self.conn.execute(
+            "INSERT OR IGNORE INTO categories(tenant_id,module,name,created_at) "
+            "SELECT DISTINCT tenant_id,module,category,? FROM products "
+            "WHERE category<>''", (now_iso(),))
         scols = {r[1] for r in self.conn.execute("PRAGMA table_info(stock)")}
         for col, ddl in (("kind", "TEXT DEFAULT 'text'"),
                          ("file_id", "TEXT DEFAULT ''"),
@@ -286,6 +377,21 @@ class DB:
     def user(self, tg_id):
         return self.one("SELECT * FROM users WHERE tg_id=?", (tg_id,))
 
+    def touch_tenant_user(self, tenant_id, user_id, username="",
+                          first_name=""):
+        """Registra o cliente final na loja (lista de usuários do ADM)."""
+        self.x("INSERT INTO tenant_users(tenant_id,user_id,username,first_name,"
+               "first_seen,last_seen) VALUES(?,?,?,?,?,?) "
+               "ON CONFLICT(tenant_id,user_id) DO UPDATE SET "
+               "username=excluded.username,first_name=excluded.first_name,"
+               "last_seen=excluded.last_seen",
+               (tenant_id, user_id, username or "", first_name or "",
+                now_iso(), now_iso()))
+
+    def tenant_user(self, tenant_id, user_id):
+        return self.one("SELECT * FROM tenant_users WHERE tenant_id=? "
+                        "AND user_id=?", (tenant_id, user_id))
+
     def session(self, scope, tenant_id, tg_id):
         r = self.one("SELECT * FROM sessions WHERE scope=? AND tenant_id=? AND tg_id=?",
                      (scope, tenant_id, tg_id))
@@ -326,46 +432,60 @@ class DB:
         return self.q("SELECT * FROM tenants WHERE owner_id=? ORDER BY id", (owner_id,))
 
     # --- carteira ---------------------------------------------------------
-    def balance(self, tenant_id, user_id):
-        r = self.one("SELECT balance FROM wallets WHERE tenant_id=? AND user_id=?",
-                     (tenant_id, user_id))
-        return r["balance"] if r else 0
+    def balance(self, tenant_id, user_id, module=None):
+        """Saldo de uma carteira (módulo) ou total de todas (module=None)."""
+        if module:
+            r = self.one("SELECT balance FROM wallets WHERE tenant_id=? "
+                         "AND user_id=? AND module=?",
+                         (tenant_id, user_id, module))
+            return r["balance"] if r else 0
+        r = self.one("SELECT COALESCE(SUM(balance),0) s FROM wallets "
+                     "WHERE tenant_id=? AND user_id=?", (tenant_id, user_id))
+        return r["s"]
 
-    def credit(self, tenant_id, user_id, amount, reason="", ref=None):
-        """Crédito idempotente quando ref é informado. Retorna True se creditou."""
+    def credit(self, tenant_id, user_id, amount, reason="", ref=None,
+               module="store"):
+        """Crédito idempotente quando ref é informado. True se creditou."""
+        module = module or "store"
         with self.lock:
             try:
                 self.conn.execute(
-                    "INSERT INTO ledger(tenant_id,user_id,amount,reason,ref,created_at)"
-                    " VALUES(?,?,?,?,?,?)",
-                    (tenant_id, user_id, amount, reason, ref, now_iso()))
+                    "INSERT INTO ledger(tenant_id,user_id,amount,reason,ref,"
+                    "created_at,module) VALUES(?,?,?,?,?,?,?)",
+                    (tenant_id, user_id, amount, reason, ref, now_iso(),
+                     module))
             except sqlite3.IntegrityError:
                 self.conn.rollback()
                 return False
             self.conn.execute(
-                "INSERT INTO wallets(tenant_id,user_id,balance) VALUES(?,?,?) "
-                "ON CONFLICT(tenant_id,user_id) DO UPDATE SET balance=balance+excluded.balance",
-                (tenant_id, user_id, amount))
+                "INSERT INTO wallets(tenant_id,user_id,module,balance) "
+                "VALUES(?,?,?,?) ON CONFLICT(tenant_id,user_id,module) "
+                "DO UPDATE SET balance=balance+excluded.balance",
+                (tenant_id, user_id, module, amount))
             self.conn.commit()
             return True
 
-    def debit(self, tenant_id, user_id, amount, reason="", ref=None):
-        """Débito atômico: só debita se houver saldo. Retorna True se debitou."""
+    def debit(self, tenant_id, user_id, amount, reason="", ref=None,
+              module="store"):
+        """Débito atômico da carteira do módulo. True se debitou."""
+        module = module or "store"
         with self.lock:
             self.conn.execute(
-                "INSERT OR IGNORE INTO wallets(tenant_id,user_id,balance) VALUES(?,?,0)",
-                (tenant_id, user_id))
+                "INSERT OR IGNORE INTO wallets(tenant_id,user_id,module,"
+                "balance) VALUES(?,?,?,0)", (tenant_id, user_id, module))
             cur = self.conn.execute(
-                "UPDATE wallets SET balance=balance-? WHERE tenant_id=? AND user_id=? AND balance>=?",
-                (amount, tenant_id, user_id, amount))
+                "UPDATE wallets SET balance=balance-? WHERE tenant_id=? "
+                "AND user_id=? AND module=? AND balance>=?",
+                (amount, tenant_id, user_id, module, amount))
             if cur.rowcount != 1:
                 self.conn.rollback()
                 return False
             try:
                 self.conn.execute(
-                    "INSERT INTO ledger(tenant_id,user_id,amount,reason,ref,created_at)"
-                    " VALUES(?,?,?,?,?,?)",
-                    (tenant_id, user_id, -amount, reason, ref, now_iso()))
+                    "INSERT INTO ledger(tenant_id,user_id,amount,reason,ref,"
+                    "created_at,module) VALUES(?,?,?,?,?,?,?)",
+                    (tenant_id, user_id, -amount, reason, ref, now_iso(),
+                     module))
             except sqlite3.IntegrityError:
                 self.conn.rollback()
                 return False

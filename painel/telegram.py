@@ -115,6 +115,18 @@ class TelegramClient:
         return self.call("sendPhoto", chat_id=chat_id, photo=file_id, caption=caption or None,
                          reply_markup=reply_markup, parse_mode="HTML")
 
+    def send_animation_id(self, chat_id, file_id, caption="",
+                          reply_markup=None):
+        return self.call("sendAnimation", chat_id=chat_id,
+                         animation=file_id, caption=caption or None,
+                         reply_markup=reply_markup, parse_mode="HTML")
+
+    def send_video_id(self, chat_id, file_id, caption="",
+                      reply_markup=None):
+        return self.call("sendVideo", chat_id=chat_id, video=file_id,
+                         caption=caption or None,
+                         reply_markup=reply_markup, parse_mode="HTML")
+
     def send_photo_bytes(self, chat_id, content, caption=""):
         return self.call_file("sendPhoto", {"chat_id": chat_id, "caption": caption,
                                             "parse_mode": "HTML"},

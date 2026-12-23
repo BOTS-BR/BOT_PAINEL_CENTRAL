@@ -109,6 +109,11 @@ def payment_poller(panel, interval=20):
         except Exception:
             log.exception("lembretes do teste grátis")
         try:
+            panel.process_announcements()
+            panel.process_tenant_jobs()
+        except Exception:
+            log.exception("anúncios automáticos")
+        try:
             panel.process_auto_backup()
         except Exception:
             log.exception("backup automático")

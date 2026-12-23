@@ -164,7 +164,7 @@ _CONTEUDO = {
             "No /start, toque em <b>Store</b> (ou <b>Loja</b>) e escolha uma <b>categoria</b>.",
             "Dentro da categoria, escolha o <b>produto</b> e, quando houver, o plano ou a variação (por exemplo, 30, 60 ou 90 dias).",
             "Confira a descrição, o preço e se há estoque antes de confirmar a compra.",
-            "Pague com o <b>saldo da carteira</b> (deposite via Pix antes, em <b>Carteira</b>).",
+            "Pague com o <b>saldo da carteira</b> ou <b>direto no Pix</b> na tela de confirmar a compra (cupom de desconto também é aplicado ali).",
             "Na <b>entrega automática</b>, o produto (login, tela, link ou código) é enviado no próprio bot logo após a confirmação do pagamento.",
             "Na <b>entrega manual</b>, o pedido fica aguardando e você recebe o produto pelo bot assim que o dono entregar.",
             "Acompanhe tudo em <b>Meus pedidos</b>.",
@@ -186,7 +186,7 @@ _CONTEUDO = {
             "No /start, toque em <b>Recarga</b> e escolha a <b>operadora</b>: Vivo, Claro ou Tim.",
             "Escolha o <b>plano</b> ou o valor da recarga.",
             "Informe o <b>número</b> que vai receber a recarga, com DDD, e confira com atenção antes de confirmar.",
-            "Pague com o <b>saldo da carteira</b> (deposite via Pix antes, em <b>Carteira</b>).",
+            "Pague com o <b>saldo da carteira</b> ou <b>direto no Pix</b> na tela de confirmar a compra (cupom de desconto também é aplicado ali).",
             "Aguarde a conclusão: o bot avisa quando a recarga for feita, e o pedido fica em <b>Meus pedidos</b>.",
             "Se o número estiver errado ou algo der problema, chame o <b>Suporte</b> pelo próprio bot.",
         ],
@@ -205,7 +205,7 @@ _CONTEUDO = {
             "No /start, toque em <b>Gigas</b> e veja os <b>planos de internet</b> disponíveis, com quantidade de gigas, validade e preço.",
             "Escolha o plano ideal e informe o <b>número</b> que vai receber os gigas, com DDD.",
             "Confira o número e o plano antes de confirmar a compra.",
-            "Pague com o <b>saldo da carteira</b> (deposite via Pix antes) e aguarde a ativação.",
+            "Pague com o <b>saldo da carteira</b> ou <b>direto no Pix</b> e aguarde a ativação.",
             "O bot avisa quando os gigas forem ativados, e o pedido fica em <b>Meus pedidos</b>.",
         ],
         [
@@ -226,7 +226,7 @@ _CONTEUDO = {
             "No /start, toque em <b>eSIM (chip virtual)</b> e escolha a <b>operadora</b>: Vivo, Claro ou Tim.",
             "Antes de comprar, toque em <b>Aparelhos compatíveis com eSIM</b> e confira se o seu aparelho está na lista: iPhone XR, XS, XS Max, SE (2a e 3a geração), 11, 12, 13, 14, 15, 16, 17 e mais novos (iPhone X e anteriores não têm eSIM); Samsung Galaxy S21 em diante, Z Flip3 e Z Fold3 em diante, Note 20 Ultra e A54/A55/A56 em versões selecionadas; Motorola Edge 40 em diante, Razr, Moto G35, G55, G56 5G, G75 e G86 5G; Google Pixel 3 em diante; Xiaomi 13, 14 e 15 (versão global/Brasil); OnePlus 11 em diante.",
             "Para conferir no aparelho: no iPhone, <b>Ajustes - Celular - Adicionar eSIM</b>; no Android, <b>Configurações - Conexões/Rede - Gerenciador de SIM - Adicionar eSIM</b>. Outra forma é discar <b>*#06#</b> e procurar o código <b>EID</b>. Modelos da China/Hong Kong podem não ter eSIM, e aparelho bloqueado por operadora pode recusar.",
-            "Escolha o eSIM, confirme que o aparelho é compatível e pague com o <b>saldo da carteira</b> (deposite via Pix antes, em <b>Carteira</b>).",
+            "Escolha o eSIM, confirme que o aparelho é compatível e pague com o <b>saldo da carteira</b> ou <b>direto no Pix</b>.",
             "Na <b>entrega automática</b>, você recebe na hora a <b>foto do QR Code</b> ou o <b>código de ativação</b>, com o número da linha e o ICCID quando cadastrados, e as instruções de ativação.",
             "Para ativar no iPhone: <b>Ajustes - Celular - Adicionar eSIM - Usar QR Code</b> (ou inserir o código manualmente). No Android: <b>Configurações - Conexões/Rede - Gerenciador de SIM - Adicionar eSIM</b> e escaneie o QR Code ou digite o código.",
             "O QR Code/código é de <b>uso único</b>: não compartilhe. Na <b>entrega manual</b>, aguarde o envio pelo bot após a confirmação do pedido. A compra fica registrada em <b>Meus pedidos</b>.",
@@ -365,10 +365,13 @@ def make_instructions_pdf(modules: list[str], bot_name: str, username: str) -> b
     elementos += _itens(
         estilos,
         [
-            "<b>Carteira</b>: mostra o saldo disponível para comprar sem gerar Pix a cada compra.",
-            "<b>Depositar</b>: gera um Pix para colocar saldo na carteira (veja a seção Carteira e depósito Pix).",
-            "<b>Meus pedidos</b>: lista suas compras e pedidos, com o status e a entrega.",
-            "<b>Suporte</b>: abre um ticket para falar com você dentro do próprio bot.",
+            "<b>Carteira</b>: mostra o saldo, o histórico, o depósito via Pix e o resgate de brindes.",
+            "<b>Meus pedidos</b>: lista as compras com status; abrindo um pedido, o cliente revê a entrega.",
+            "<b>Regras</b>: o texto de regras da sua loja, editável no /admin.",
+            "<b>Ofertas</b>: produtos com preço promocional. <b>Buscar produto</b> e <b>Meu perfil</b> também ficam no menu.",
+            "<b>Histórico Pix</b>: depósitos e compras pagas via Pix.",
+            "<b>Suporte</b>: abre ticket (geral, de pedidos ou de pagamentos) com conversa contínua dentro do bot.",
+            "Na compra, o cliente paga com <b>saldo da carteira</b> ou <b>direto no Pix</b>, sem precisar depositar antes, e pode usar <b>cupom de desconto</b>.",
             "Os botões dos módulos contratados (Store, Recarga, Gigas e/ou eSIM), explicados um a um neste guia.",
         ],
     )
@@ -383,6 +386,32 @@ def make_instructions_pdf(modules: list[str], bot_name: str, username: str) -> b
         elementos += _subsecao(
             estilos, "Para você, dono, no /admin", itens_dono
         )
+
+    # ADM completo do dono
+    elementos += _secao(
+        estilos,
+        "Painel do dono (/admin) — todas as funções",
+        "O /admin só aparece para você (comando /admin ou botão Menu "
+        "lateral). Cada função tem o seu botão:",
+    )
+    elementos += _itens(
+        estilos,
+        [
+            "<b>Pedidos</b>: abas pendentes/concluídos/cancelados, detalhe de cada pedido, concluir com entrega, cancelar com reembolso na carteira, reembolsar pedido concluído e reenviar a entrega.",
+            "<b>Tickets</b>: conversa contínua com o cliente, responder, fechar e reabrir.",
+            "<b>Catálogo e categorias</b>: criar, renomear, ocultar e excluir categorias de cada módulo; os produtos da categoria aparecem dentro dela.",
+            "<b>Produtos</b> e <b>Novo produto</b> guiado por botões (módulo, categoria, nome, descrição, preço, entrega, operadora, validade). No produto você edita tudo: nome, descrição, preço, promoção, bônus, categoria, entrega automática/manual, operadora, validade, valor do crédito, pedir dados do cliente (ex.: ID do jogo), ativar/desativar, duplicar e excluir.",
+            "<b>Estoque</b>: adicionar (colar itens ou importar arquivo TXT), ver itens, apagar item, limpar estoque e exportar TXT. Para eSIM, estoque por foto do QR Code ou código de ativação.",
+            "<b>Usuários e saldo</b>: lista de clientes com busca e filtros (compradores, Pix pagos, bloqueados, recentes), ficha com saldo/pedidos, adicionar ou remover saldo, enviar mensagem e bloquear/desbloquear.",
+            "<b>Estatísticas</b>: vendas de hoje, 7 e 30 dias e total, clientes, depósitos, saldo em carteiras, estoque e mais vendidos.",
+            "<b>Cupons</b> de desconto (porcentagem ou valor fixo, com limite de usos) e <b>Brindes</b> (códigos de saldo para distribuir e publicar no canal).",
+            "<b>Pagamentos e gateways</b>: MisticPay, Mercado Pago e WyzeCash com credenciais mascaradas, webhook exclusivo e Pix pagos.",
+            "<b>Canal de notificações</b>: vendas, pedidos e tickets avisados no seu canal, com teste de envio. <b>Canal obrigatório</b>: o cliente só usa a loja depois de entrar no canal.",
+            "<b>Textos e imagem</b>: nome da loja, boas-vindas (aceita {nome}, {usuario}, {id} e {saldo}), regras, imagem de boas-vindas e suporte.",
+            "<b>Configurações</b>: fechar a loja para manutenção, depósito mínimo e comprovantes no canal ligados/desligados.",
+            "<b>Aviso aos clientes</b> (mensagem para quem já abriu o bot), <b>Anúncios automáticos</b> (repetem no canal ou no privado de quem aceita anúncios), <b>Backup da loja</b> e <b>Exportar catálogo</b>.",
+        ],
+    )
 
     # Carteira e depósito Pix
     elementos += _secao(estilos, "Carteira e depósito Pix")

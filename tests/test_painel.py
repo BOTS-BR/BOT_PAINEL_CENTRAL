@@ -481,14 +481,14 @@ class PanelTest(unittest.TestCase):
         self.panel.activate_tenant(t["id"], notify=False)
         plan = self.db.one("SELECT * FROM products WHERE tenant_id=? AND module='recarga' "
                            "AND operator='Vivo' AND price=2000", (t["id"],))
-        self.db.credit(t["id"], 888, 10000, "teste", "SEED2")
+        self.db.credit(t["id"], 888, 10000, "teste", "SEED2", module="recarga")
         self.panel.dispatch_tenant(t["id"], cb(888, f"t:buy:{plan['id']}"))
         self.panel.dispatch_tenant(t["id"], msg(888, "11999998888"))
         self.panel.dispatch_tenant(t["id"], cb(888, f"t:confirm:{plan['id']}"))
         order = self.db.one("SELECT * FROM orders WHERE tenant_id=?", (t["id"],))
         self.assertEqual(order["status"], "pending")
         self.assertEqual(order["phone"], "5511999998888")
-        self.assertEqual(self.db.balance(t["id"], 888), 8000)
+        self.assertEqual(self.db.balance(t["id"], 888, "recarga"), 8000)
         # dono conclui
         self.panel.dispatch_tenant(t["id"], cb(600, f"adm:done:{order['id']}"))
         self.assertEqual(self.db.one("SELECT status FROM orders WHERE id=?",
@@ -499,7 +499,7 @@ class PanelTest(unittest.TestCase):
         self.panel.dispatch_tenant(t["id"], cb(888, f"t:confirm:{plan['id']}"))
         order2 = self.db.one("SELECT * FROM orders WHERE tenant_id=? ORDER BY id DESC", (t["id"],))
         self.panel.dispatch_tenant(t["id"], cb(600, f"adm:cancel:{order2['id']}"))
-        self.assertEqual(self.db.balance(t["id"], 888), 8000)
+        self.assertEqual(self.db.balance(t["id"], 888, "recarga"), 8000)
 
     # --- depósito Pix idempotente ---------------------------------------------
     def test_deposit_idempotent(self):
@@ -1112,10 +1112,13 @@ class PanelTest(unittest.TestCase):
         self.assertNotIn("ADM do painel", self.master_texts(1800)[-1])
         self.panel.dispatch_master(cb(1800, "a:home"))
         self.assertIn("Não entendi", self.master_texts(1800)[-1])
-        # a dona vê o botão e o comando no escopo dela
+        # nem a dona vê botão ADM no /start: só /admin ou Menu lateral
         self.panel.dispatch_master(msg(ADMIN, "/start"))
         buttons = self.last_buttons(master, ADMIN)
-        self.assertTrue(any(c == "a:home" for _t, c in buttons), buttons)
+        self.assertFalse(any("ADM" in t or c.startswith("a:")
+                             for t, c in buttons), buttons)
+        self.panel.dispatch_master(msg(ADMIN, "/admin"))
+        self.assertIn("ADM do painel", self.master_texts(ADMIN)[-1])
         scopes = {(s or {}).get("type"): [c for c, _d in cmds]
                   for cmds, s in master.command_scopes}
         self.assertEqual(scopes["default"], ["start"])
@@ -1137,10 +1140,14 @@ class PanelTest(unittest.TestCase):
         self.panel.dispatch_tenant(t["id"], cb(1802, "adm:home"))
         texts = [t2 for chat, t2 in client.sent if chat == 1802]
         self.assertIn("Não entendi", texts[-1])
-        # o dono vê o botão ADM e o /admin no escopo dele
+        # nem o dono vê botão ADM no /start: só /admin ou Menu lateral
         self.panel.dispatch_tenant(t["id"], msg(1801, "/start"))
         buttons = self.last_buttons(client, 1801)
-        self.assertTrue(any(c == "adm:home" for _t, c in buttons), buttons)
+        self.assertFalse(any("ADM" in txt or c.startswith("adm:")
+                             for txt, c in buttons), buttons)
+        self.panel.dispatch_tenant(t["id"], msg(1801, "/admin"))
+        texts = [t2 for chat, t2 in client.sent if chat == 1801]
+        self.assertIn("ADM —", texts[-1])
         scopes = {(s or {}).get("type"): [c for c, _d in cmds]
                   for cmds, s in client.command_scopes}
         self.assertEqual(scopes["default"], ["start"])
@@ -1192,9 +1199,10 @@ class PanelTest(unittest.TestCase):
         nomes = [r["name"] for r in self.db.q(
             "SELECT name FROM products WHERE tenant_id=? ORDER BY operator",
             (t["id"],))]
-        self.assertEqual(nomes, ["eSIM Claro — chip virtual",
-                                 "eSIM Tim — chip virtual",
-                                 "eSIM Vivo — chip virtual"])
+        self.assertEqual(nomes, ["eSIM Claro 100GB — 30 dias",
+                                 "eSIM Tim 35GB — 30 dias",
+                                 "eSIM Vivo 60GB — 30 dias",
+                                 "eSIM Vivo 80GB — 30 dias"])
         client = self.panel.tenant_client(self.db.tenant(t["id"]))
         self.panel.dispatch_tenant(t["id"], msg(777, "/start"))
         botoes = [b[0] for b in self.last_buttons(client, 777)]
@@ -1224,8 +1232,9 @@ class PanelTest(unittest.TestCase):
         self.assertIn("aparelhos compatíveis", aviso)
         botoes = [b[0] for b in self.last_buttons(client, 777)]
         self.assertIn("📱 Ver aparelhos compatíveis", botoes)
-        self.db.credit(t["id"], 777, 5000, "teste", "ESIMAVISO")
+        self.db.credit(t["id"], 777, 9000, "teste", "ESIMAVISO", module="sim")
         self.panel.dispatch_tenant(t["id"], cb(777, f"t:esimok:{produto['id']}"))
+        self.panel.dispatch_tenant(t["id"], msg(777, "11"))
         self.assertIn("Confirmar compra", client.sent[-1][1])
 
     def test_esim_estoque_qr_e_codigo_entrega_automatica(self):
@@ -1262,9 +1271,10 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(self.db.one("SELECT delivery FROM products WHERE id=?",
                                      (pid,))["delivery"], "auto")
         # cliente compra: recebe primeiro a foto do QR + ativação
-        self.db.credit(t["id"], 888, 10000, "teste", "ESIMCOMPRA")
+        self.db.credit(t["id"], 888, 20000, "teste", "ESIMCOMPRA", module="sim")
         self.panel.dispatch_tenant(t["id"], cb(888, f"t:buy:{pid}"))
         self.panel.dispatch_tenant(t["id"], cb(888, f"t:esimok:{pid}"))
+        self.panel.dispatch_tenant(t["id"], msg(888, "11"))
         self.panel.dispatch_tenant(t["id"], cb(888, f"t:confirm:{pid}"))
         self.assertIn((888, "qr-file-1"), client.photos)
         self.assertIn("11999998888", client.photo_captions[-1])
@@ -1274,6 +1284,7 @@ class PanelTest(unittest.TestCase):
         # segunda compra: código de ativação + número/ICCID + ativação
         self.panel.dispatch_tenant(t["id"], cb(888, f"t:buy:{pid}"))
         self.panel.dispatch_tenant(t["id"], cb(888, f"t:esimok:{pid}"))
+        self.panel.dispatch_tenant(t["id"], msg(888, "11"))
         self.panel.dispatch_tenant(t["id"], cb(888, f"t:confirm:{pid}"))
         entrega = client.sent[-1][1]
         self.assertIn("LPA:1$exemplo$CODIGO1", entrega)
@@ -1304,7 +1315,7 @@ class PanelTest(unittest.TestCase):
                   (t1["id"], p1["id"], self.db.encrypt("CODIGO-T1"), "2026-01-01", "code"))
         self.db.x("UPDATE products SET delivery='auto' WHERE id IN (?,?)",
                   (p1["id"], p2["id"]))
-        self.db.credit(t2["id"], 999, 5000, "teste", "ESIMISO")
+        self.db.credit(t2["id"], 999, 5000, "teste", "ESIMISO", module="sim")
         client2 = self.panel.tenant_client(self.db.tenant(t2["id"]))
         # produto do tenant 1 não existe no tenant 2 (isolamento)
         self.panel.dispatch_tenant(t2["id"], cb(999, f"t:prod:{p1['id']}"))
@@ -1312,9 +1323,10 @@ class PanelTest(unittest.TestCase):
         # esgotado bloqueia e não debita
         self.panel.dispatch_tenant(t2["id"], cb(999, f"t:buy:{p2['id']}"))
         self.panel.dispatch_tenant(t2["id"], cb(999, f"t:esimok:{p2['id']}"))
+        self.panel.dispatch_tenant(t2["id"], msg(999, "11"))
         self.panel.dispatch_tenant(t2["id"], cb(999, f"t:confirm:{p2['id']}"))
         self.assertIn("Sem estoque", client2.sent[-1][1])
-        self.assertEqual(self.db.balance(t2["id"], 999), 5000)
+        self.assertEqual(self.db.balance(t2["id"], 999, "sim"), 5000)
         # estoque do tenant 1 continua intacto
         self.assertEqual(self.db.one(
             "SELECT COUNT(*) c FROM stock WHERE tenant_id=? AND status='available'",
@@ -1323,6 +1335,7 @@ class PanelTest(unittest.TestCase):
         self.db.x("UPDATE products SET delivery='manual' WHERE id=?", (p2["id"],))
         self.panel.dispatch_tenant(t2["id"], cb(999, f"t:buy:{p2['id']}"))
         self.panel.dispatch_tenant(t2["id"], cb(999, f"t:esimok:{p2['id']}"))
+        self.panel.dispatch_tenant(t2["id"], msg(999, "11"))
         self.panel.dispatch_tenant(t2["id"], cb(999, f"t:confirm:{p2['id']}"))
         pedido = self.db.one("SELECT * FROM orders WHERE tenant_id=?", (t2["id"],))
         self.assertEqual(pedido["status"], "pending")
@@ -1337,6 +1350,336 @@ class PanelTest(unittest.TestCase):
 
 
     # --- servidor HTTP ---------------------------------------------------------------
+    # --- paridade BOT_STORE/BOT_RECARGA_1 -----------------------------------
+    def _tenant_client(self, t):
+        return self.panel.tenant_client(self.db.tenant(t["id"]))
+
+    def _texts(self, client, user_id):
+        return [txt for chat, txt in client.sent if chat == user_id]
+
+    def test_trial_ajustavel_no_adm_da_dona(self):
+        self.panel.dispatch_master(msg(ADMIN, "/admin"))
+        self.panel.dispatch_master(cb(ADMIN, "a:trial"))
+        self.assertIn("5 minutos", self.master_texts(ADMIN)[-1])
+        self.panel.dispatch_master(cb(ADMIN, "a:trialset:30"))
+        self.assertEqual(self.panel.trial_minutes(), 30)
+        self.assertIn("30 minutos", self.master_texts(ADMIN)[-1])
+        # texto do /start reflete o novo tempo
+        FakeTelegram.members.add(2100)
+        self.panel.dispatch_master(msg(2100, "/start"))
+        self.assertIn("30 minutos de teste grátis",
+                      self.master_texts(2100)[-1])
+        # bot criado agora ganha 30 min de teste
+        t = self.create_bot(2101, "store", 21001)
+        self.advance(minutes=10)
+        self.assertTrue(self.panel.in_trial(self.db.tenant(t["id"])))
+        self.advance(minutes=21)
+        self.assertTrue(self.panel.trial_locked(self.db.tenant(t["id"])))
+        # valor digitado
+        self.panel.dispatch_master(cb(ADMIN, "a:trialcustom"))
+        self.panel.dispatch_master(msg(ADMIN, "90"))
+        self.assertEqual(self.panel.trial_minutes(), 90)
+        self.assertEqual(self.panel.trial_label(), "90 minutos")
+
+    def test_regras_editaveis_e_trial_separado_do_start(self):
+        t = self.create_bot(2200, "completo", 22000)
+        client = self._tenant_client(t)
+        # dono em teste: /start sem banner colado; trial em mensagem separada
+        self.panel.dispatch_tenant(t["id"], msg(2200, "/start"))
+        texts = self._texts(client, 2200)
+        self.assertNotIn("Teste grátis ativo", texts[-2])
+        self.assertIn("Teste grátis ativo", texts[-1])
+        home_markup = [m for (chat, _t), m in zip(client.sent, client.markups)
+                       if chat == 2200][-2]
+        buttons = [(b["text"], b.get("callback_data", ""))
+                   for row in home_markup["inline_keyboard"] for b in row]
+        self.assertTrue(any(c == "t:rules" for _x, c in buttons))
+        self.assertFalse(any(c.startswith("adm:") for _x, c in buttons))
+        # regras padrão e editadas pelo dono
+        self.panel.dispatch_tenant(t["id"], cb(2201, "t:rules"))
+        self.assertIn("Regras", self._texts(client, 2201)[-1])
+        self.panel.dispatch_tenant(t["id"], cb(2200, "adm:rules"))
+        self.panel.dispatch_tenant(t["id"], msg(2200, "Regra da minha loja: sem fiado."))
+        self.panel.dispatch_tenant(t["id"], cb(2201, "t:rules:geral"))
+        self.assertIn("sem fiado", self._texts(client, 2201)[-1])
+
+    def test_categorias_crud_e_produto_guiado(self):
+        t = self.create_bot(2300, "completo", 23000)
+        self.panel.activate_tenant(t["id"], notify=False)
+        client = self._tenant_client(t)
+        # criar categoria
+        self.panel.dispatch_tenant(t["id"], cb(2300, "adm:catmod:store"))
+        self.panel.dispatch_tenant(t["id"], cb(2300, "adm:newcat:store"))
+        self.panel.dispatch_tenant(t["id"], msg(2300, "🎬 Telas Premium"))
+        cat = self.db.one("SELECT * FROM categories WHERE tenant_id=? AND "
+                          "name='🎬 Telas Premium'", (t["id"],))
+        self.assertIsNotNone(cat)
+        # novo produto guiado por botões
+        self.panel.dispatch_tenant(t["id"], cb(2300, "adm:newproduct"))
+        self.panel.dispatch_tenant(t["id"], cb(2300, "adm:npmod:store"))
+        self.panel.dispatch_tenant(t["id"], cb(2300, f"adm:npcat:{cat['id']}"))
+        self.panel.dispatch_tenant(t["id"], msg(2300, "Netflix tela 30 dias"))
+        self.panel.dispatch_tenant(t["id"], msg(2300, "Tela privada com PIN."))
+        self.panel.dispatch_tenant(t["id"], msg(2300, "14,90"))
+        self.panel.dispatch_tenant(t["id"], cb(2300, "adm:npdel:auto"))
+        self.panel.dispatch_tenant(t["id"], msg(2300, "30 dias"))
+        p = self.db.one("SELECT * FROM products WHERE tenant_id=? AND "
+                        "name='Netflix tela 30 dias'", (t["id"],))
+        self.assertIsNotNone(p)
+        self.assertEqual((p["category"], p["price"], p["delivery"]),
+                         ("🎬 Telas Premium", 1490, "auto"))
+        # edição completa por botões
+        self.panel.dispatch_tenant(t["id"], cb(2300, f"adm:desc:{p['id']}"))
+        self.panel.dispatch_tenant(t["id"], msg(2300, "Nova descrição."))
+        self.panel.dispatch_tenant(t["id"], cb(2300, f"adm:promo:{p['id']}"))
+        self.panel.dispatch_tenant(t["id"], msg(2300, "9,90"))
+        self.panel.dispatch_tenant(t["id"], cb(2300, f"adm:validity:{p['id']}"))
+        self.panel.dispatch_tenant(t["id"], msg(2300, "60 dias"))
+        self.panel.dispatch_tenant(t["id"], cb(2300, f"adm:delivery:{p['id']}"))
+        p = self.db.one("SELECT * FROM products WHERE id=?", (p["id"],))
+        self.assertEqual(p["description"], "Nova descrição.")
+        self.assertEqual(p["promo_price"], 990)
+        self.assertEqual(p["validity"], "60 dias")
+        self.assertEqual(p["delivery"], "manual")
+        # renomear categoria move os produtos
+        self.panel.dispatch_tenant(t["id"], cb(2300, f"adm:catrename:{cat['id']}"))
+        self.panel.dispatch_tenant(t["id"], msg(2300, "🎬 Streaming Premium"))
+        p = self.db.one("SELECT * FROM products WHERE id=?", (p["id"],))
+        self.assertEqual(p["category"], "🎬 Streaming Premium")
+        # excluir categoria não apaga produto
+        self.panel.dispatch_tenant(t["id"], cb(2300, f"adm:catdel:{cat['id']}"))
+        self.panel.dispatch_tenant(t["id"], cb(2300, f"adm:catdelyes:{cat['id']}"))
+        p = self.db.one("SELECT * FROM products WHERE id=?", (p["id"],))
+        self.assertEqual(p["category"], "Sem categoria")
+        # ofertas mostra o produto em promoção
+        self.panel.dispatch_tenant(t["id"], cb(2301, "t:offers"))
+        self.assertIn("Netflix tela", self._texts(client, 2301)[-1])
+
+    def test_saldo_manual_cupom_brinde_e_pix_direto(self):
+        t = self.create_bot(2400, "store", 24000)
+        self.panel.activate_tenant(t["id"], notify=False)
+        self.db.tset(t["id"], "gateway", "WYZE")
+        self.db.tset(t["id"], "pix:WYZE:apiKey", self.db.encrypt("k"))
+        client = self._tenant_client(t)
+        p = self.db.one("SELECT * FROM products WHERE tenant_id=? AND "
+                        "module='store'", (t["id"],))
+        self.db.x("UPDATE products SET price=2000, active=1, "
+                  "delivery='auto' WHERE id=?", (p["id"],))
+        for i in range(3):
+            self.db.x("INSERT INTO stock(tenant_id,product_id,content_enc,"
+                      "created_at) VALUES(?,?,?,?)",
+                      (t["id"], p["id"], self.db.encrypt(f"conta{i}@x:123"),
+                       "2026-01-01"))
+        # dono adiciona e remove saldo do cliente
+        self.panel.dispatch_tenant(t["id"], msg(2401, "/start"))
+        self.panel.dispatch_tenant(t["id"], cb(2400, "adm:useradd:2401"))
+        self.panel.dispatch_tenant(t["id"], msg(2400, "50"))
+        self.assertEqual(self.db.balance(t["id"], 2401), 5000)
+        self.panel.dispatch_tenant(t["id"], cb(2400, "adm:userremove:2401"))
+        self.panel.dispatch_tenant(t["id"], msg(2400, "20"))
+        self.assertEqual(self.db.balance(t["id"], 2401), 3000)
+        # cupom de 10% criado pelo dono e usado na compra com saldo
+        self.panel.dispatch_tenant(t["id"], cb(2400, "adm:newcoupon"))
+        self.panel.dispatch_tenant(t["id"], msg(2400, "PROMO10"))
+        self.panel.dispatch_tenant(t["id"], cb(2400, "adm:couponkind:percent"))
+        self.panel.dispatch_tenant(t["id"], msg(2400, "10"))
+        self.panel.dispatch_tenant(t["id"], msg(2400, "0"))
+        self.panel.dispatch_tenant(t["id"], cb(2401, f"t:buy:{p['id']}"))
+        self.panel.dispatch_tenant(t["id"], cb(2401, "t:coupon"))
+        self.panel.dispatch_tenant(t["id"], msg(2401, "PROMO10"))
+        self.assertIn("Cupom PROMO10", self._texts(client, 2401)[-1])
+        self.panel.dispatch_tenant(t["id"], cb(2401, f"t:confirm:{p['id']}"))
+        self.assertEqual(self.db.balance(t["id"], 2401), 3000 - 1800)
+        order = self.db.one("SELECT * FROM orders WHERE tenant_id=? "
+                            "ORDER BY id DESC", (t["id"],))
+        self.assertEqual((order["price"], order["discount"],
+                          order["coupon_code"]), (1800, 200, "PROMO10"))
+        # brinde gerado e resgatado
+        self.panel.dispatch_tenant(t["id"], cb(2400, "adm:newgift"))
+        self.panel.dispatch_tenant(t["id"], msg(2400, "10 2"))
+        gift = self.db.one("SELECT * FROM gift_codes WHERE tenant_id=?",
+                           (t["id"],))
+        self.panel.dispatch_tenant(t["id"], cb(2401, "t:gift"))
+        self.panel.dispatch_tenant(t["id"], msg(2401, gift["code"]))
+        self.assertEqual(self.db.balance(t["id"], 2401), 1200 + 1000)
+        # Pix direto na compra, sem depositar antes
+        self.panel.dispatch_tenant(t["id"], cb(2402, f"t:buy:{p['id']}"))
+        self.panel.dispatch_tenant(t["id"], cb(2402, f"t:paypix:{p['id']}"))
+        payment = self.db.one("SELECT * FROM payments WHERE "
+                              "purpose='purchase'")
+        self.assertEqual(payment["amount"], 2000)
+        self.assertEqual(self.db.balance(t["id"], 2402), 0)
+        self.pix.paid_refs.add(payment["ref"])
+        self.panel.dispatch_tenant(
+            t["id"], cb(2402, f"t:checkbuy:{payment['id']}"))
+        order = self.db.one("SELECT * FROM orders WHERE tenant_id=? AND "
+                            "user_id=2402", (t["id"],))
+        self.assertIsNotNone(order)
+        self.assertEqual(order["status"], "completed")
+        self.assertEqual(order["payment_method"], "pix")
+        self.assertTrue(any("conta" in txt
+                            for txt in self._texts(client, 2402)))
+        # idempotente: verificar de novo não duplica pedido
+        self.panel.dispatch_tenant(
+            t["id"], cb(2402, f"t:checkbuy:{payment['id']}"))
+        self.panel.poll_pending_payments()
+        self.assertEqual(self.db.one(
+            "SELECT COUNT(*) c FROM orders WHERE tenant_id=? AND user_id=2402",
+            (t["id"],))["c"], 1)
+
+    def test_canal_do_cliente_e_ticket_continuo(self):
+        t = self.create_bot(2500, "store", 25000)
+        self.panel.activate_tenant(t["id"], notify=False)
+        client = self._tenant_client(t)
+        # dono configura canal e testa
+        self.panel.dispatch_tenant(t["id"], cb(2500, "adm:channelset"))
+        self.panel.dispatch_tenant(t["id"], msg(2500, "@canaldaloja"))
+        self.panel.dispatch_tenant(t["id"], cb(2500, "adm:channeltest"))
+        self.assertTrue(any(chat == "@canaldaloja"
+                            for chat, _ in client.sent))
+        # venda avisa no canal
+        p = self.db.one("SELECT * FROM products WHERE tenant_id=? AND "
+                        "module='recarga'", (t["id"],))
+        if not p:
+            p = self.db.one("SELECT * FROM products WHERE tenant_id=?",
+                            (t["id"],))
+            self.db.x("UPDATE products SET active=1, delivery='manual', "
+                      "price=1000 WHERE id=?", (p["id"],))
+        self.db.credit(t["id"], 2501, 5000, "teste", "SEED2500")
+        self.panel.dispatch_tenant(t["id"], cb(2501, f"t:buy:{p['id']}"))
+        if p["module"] in ("recarga", "gigas"):
+            self.panel.dispatch_tenant(t["id"], msg(2501, "11999998888"))
+        self.panel.dispatch_tenant(t["id"], cb(2501, f"t:confirm:{p['id']}"))
+        self.assertTrue(any(chat == "@canaldaloja" and "NOVO PEDIDO" in txt
+                            for chat, txt in client.sent))
+        # ticket com conversa contínua dos dois lados
+        self.panel.dispatch_tenant(t["id"], cb(2501, "t:ticket:new"))
+        self.panel.dispatch_tenant(t["id"], cb(2501, "t:tickettype:pedido"))
+        self.panel.dispatch_tenant(t["id"], msg(2501, "Meu pedido atrasou"))
+        ticket = self.db.one("SELECT * FROM tickets WHERE tenant_id=?",
+                             (t["id"],))
+        self.assertEqual(ticket["subject"], "📦 Suporte de pedidos")
+        self.panel.dispatch_tenant(
+            t["id"], cb(2500, f"adm:ticketreply:{ticket['id']}"))
+        self.panel.dispatch_tenant(t["id"], msg(2500, "Já estamos vendo!"))
+        self.panel.dispatch_tenant(
+            t["id"], cb(2501, f"t:ticketreply:{ticket['id']}"))
+        self.panel.dispatch_tenant(t["id"], msg(2501, "Obrigado!"))
+        msgs = self.db.q("SELECT * FROM ticket_messages WHERE ticket_id=?",
+                         (ticket["id"],))
+        self.assertEqual(len(msgs), 3)
+        self.panel.dispatch_tenant(
+            t["id"], cb(2501, f"t:ticketview:{ticket['id']}"))
+        view = self._texts(client, 2501)[-1]
+        self.assertIn("Meu pedido atrasou", view)
+        self.assertIn("Já estamos vendo", view)
+
+
+    def test_carteiras_separadas_e_saldo_em_dobro(self):
+        t = self.create_bot(2600, "trio", 26000)
+        self.panel.activate_tenant(t["id"], notify=False)
+        client = self._tenant_client(t)
+        # tela adicionar saldo mostra as 3 carteiras
+        self.panel.dispatch_tenant(t["id"], cb(2601, "t:wallet"))
+        texto = self._texts(client, 2601)[-1]
+        self.assertIn("Saldo de Recargas", texto)
+        self.assertIn("Saldo de Gigas", texto)
+        self.assertIn("Saldo de eSIM", texto)
+        # saldo de gigas não paga recarga
+        self.db.credit(t["id"], 2601, 5000, "teste", "GIGAS1",
+                       module="gigas")
+        plan = self.db.one("SELECT * FROM products WHERE tenant_id=? AND "
+                           "module='recarga' ORDER BY price", (t["id"],))
+        self.panel.dispatch_tenant(t["id"], cb(2601, f"t:buy:{plan['id']}"))
+        self.panel.dispatch_tenant(t["id"], msg(2601, "11999998888"))
+        self.panel.dispatch_tenant(t["id"], cb(2601, f"t:confirm:{plan['id']}"))
+        self.assertIn("Saldo insuficiente", self._texts(client, 2601)[-1])
+        # promoção saldo em dobro: depósito de 15 na carteira recargas
+        self.db.tset(t["id"], "balance_promo_on", "1")
+        self.db.tset(t["id"], "balance_promo1_on", "1")
+        self.db.tset(t["id"], "balance_promo1_min", "1500")
+        self.db.tset(t["id"], "balance_promo1_mult", "2")
+        self.db.tset(t["id"], "gateway", "WYZE")
+        self.db.tset(t["id"], "pix:WYZE:apiKey", self.db.encrypt("k"))
+        self.panel.dispatch_tenant(t["id"], msg(2601, "/start"))
+        self.assertIn("Promoção de saldo ativa",
+                      self._texts(client, 2601)[-1])
+        self.panel.dispatch_tenant(t["id"], cb(2601, "t:deposit:recarga"))
+        self.panel.dispatch_tenant(t["id"], msg(2601, "15"))
+        payment = self.db.one("SELECT * FROM payments WHERE tenant_id=? "
+                              "AND purpose='deposit'", (t["id"],))
+        self.assertEqual(payment["wallet_module"], "recarga")
+        self.pix.paid_refs.add(payment["ref"])
+        self.panel.poll_pending_payments()
+        self.assertEqual(self.db.balance(t["id"], 2601, "recarga"), 3000)
+        self.assertEqual(self.db.balance(t["id"], 2601, "gigas"), 5000)
+
+    def test_esim_campos_completos_e_ddd(self):
+        t = self.create_bot(2700, "sim", 27000)
+        self.panel.activate_tenant(t["id"], notify=False)
+        client = self._tenant_client(t)
+        produto = self.db.one("SELECT * FROM products WHERE tenant_id=? "
+                              "AND operator='Vivo' ORDER BY price",
+                              (t["id"],))
+        pid = produto["id"]
+        self.panel.dispatch_tenant(t["id"], cb(2700, f"adm:stockcode:{pid}"))
+        self.panel.dispatch_tenant(t["id"], msg(
+            2700, "LPA:1$smdp.exemplo$CODX|11977776666|8955000111|"
+                  "smdp.exemplo|CONF123|11|REF9"))
+        self.db.credit(t["id"], 2701, 9000, "teste", "ESIMDDD",
+                       module="sim")
+        self.panel.dispatch_tenant(t["id"], cb(2701, f"t:buy:{pid}"))
+        self.panel.dispatch_tenant(t["id"], cb(2701, f"t:esimok:{pid}"))
+        self.assertIn("Qual DDD", self._texts(client, 2701)[-1])
+        self.panel.dispatch_tenant(t["id"], msg(2701, "11"))
+        self.panel.dispatch_tenant(t["id"], cb(2701, f"t:confirm:{pid}"))
+        entrega = self._texts(client, 2701)[-1]
+        self.assertIn("11977776666", entrega)
+        self.assertIn("SM-DP+", entrega)
+        self.assertIn("CONF123", entrega)
+        self.assertIn("REF9", entrega)
+        self.assertIn("Não compartilhe", entrega)
+        order = self.db.one("SELECT * FROM orders WHERE tenant_id=?",
+                            (t["id"],))
+        self.assertEqual(order["phone"], "DDD 11")
+
+    def test_backup_tenant_restauracao_e_bloqueio(self):
+        t = self.create_bot(2800, "completo", 28000)
+        self.panel.activate_tenant(t["id"], notify=False)
+        client = self._tenant_client(t)
+        # financeiro/resumo/personalização abrem
+        for route in ("adm2:finance", "adm2:daily", "adm2:personalize",
+                      "adm2:ordersmod", "adm2:supportadm", "adm2:users2",
+                      "adm2:backupmenu", "adm2:flashoffers",
+                      "adm2:operators"):
+            self.panel.dispatch_tenant(t["id"], cb(2800, route))
+            self.assertTrue(self._texts(client, 2800)[-1])
+        # gerar backup criptografado e restaurar
+        self.panel.dispatch_tenant(t["id"], cb(2800, "adm2:backupgen"))
+        doc = client.documents[-1]
+        self.assertEqual(doc[1], "backup-loja-criptografado.bin")
+        blob = doc[2]
+        self.db.x("DELETE FROM products WHERE tenant_id=?", (t["id"],))
+        client.files["bk1"] = blob
+        self.panel.dispatch_tenant(t["id"], cb(2800, "adm2:restore"))
+        self.panel.dispatch_tenant(t["id"], msg(2800, "", document="bk1"))
+        self.assertIn("Confirmar restauração",
+                      self._texts(client, 2800)[-1])
+        self.panel.dispatch_tenant(t["id"], cb(2800, "adm2:restoreyes"))
+        self.assertIn("Backup restaurado", self._texts(client, 2800)[-1])
+        self.assertGreater(self.db.one(
+            "SELECT COUNT(*) c FROM products WHERE tenant_id=?",
+            (t["id"],))["c"], 0)
+        # número bloqueado não compra recarga
+        self.panel.dispatch_tenant(t["id"], cb(2800, "adm2:blockadd"))
+        self.panel.dispatch_tenant(t["id"], msg(2800, "11999998888"))
+        plan = self.db.one("SELECT * FROM products WHERE tenant_id=? AND "
+                           "module='recarga' ORDER BY price", (t["id"],))
+        self.panel.dispatch_tenant(t["id"], cb(2801, f"t:buy:{plan['id']}"))
+        self.panel.dispatch_tenant(t["id"], msg(2801, "11999998888"))
+        self.assertIn("bloqueado", self._texts(client, 2801)[-1])
+
+
     def test_health_and_webhooks(self):
         t = self.create_bot(950, "sim", 9500)
         server = serve(self.panel, 0)

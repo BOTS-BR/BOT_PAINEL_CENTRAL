@@ -39,6 +39,21 @@ class MasterMixin:
             url = "https://t.me/" + ch[1:]
         return url
 
+    def trial_minutes(self):
+        """Duração do teste grátis (min), ajustável no ADM da dona."""
+        try:
+            return min(60 * 24 * 7, max(1, int(
+                self.db.get("trial_minutes") or TRIAL_MINUTES)))
+        except ValueError:
+            return TRIAL_MINUTES
+
+    def trial_label(self):
+        minutes = self.trial_minutes()
+        if minutes % 60 == 0:
+            hours = minutes // 60
+            return f"{hours} hora" + ("s" if hours > 1 else "")
+        return f"{minutes} minutos"
+
     def reminder_interval_hours(self):
         try:
             return max(1, int(self.db.get("reminder_interval_hours")
@@ -197,9 +212,8 @@ class MasterMixin:
 
     def _master_home(self, ctx):
         fee = money(self.fee_cents())
+        # ADM não aparece no /start nem para a dona: só /admin ou Menu lateral
         rows = [[("🤖 Criar meu bot", "m:create")], [("📂 Meus bots", "m:mybots")]]
-        if ctx.user_id == self.master_admin_id:
-            rows.append([("👑 ADM do painel", "a:home")])
         ctx.show(
             "🦁 <b>Painel de Bots</b>\n\n"
             "Bem-vindo(a)! Aqui você cria o seu próprio bot de vendas no "
@@ -212,7 +226,7 @@ class MasterMixin:
             "tudo junto.\n\n"
             "2️⃣ Cria o bot no @BotFather seguindo o passo a passo daqui.\n\n"
             "3️⃣ Cola o token aqui e o seu bot já entra no ar.\n\n"
-            f"🎁 Você ganha <b>{TRIAL_MINUTES} minutos de teste grátis</b> com "
+            f"🎁 Você ganha <b>{self.trial_label()} de teste grátis</b> com "
             "acesso total: pode vender, personalizar e configurar tudo.\n\n"
             f"💰 Gostou? A ativação é uma <b>taxa única de {fee}</b>.\n\n"
             "Pagou uma vez, é <b>permanente</b>: sem mensalidade e nunca "
@@ -344,7 +358,7 @@ class MasterMixin:
         if not me or not me.get("is_bot"):
             return ctx.show("⚠️ Esse token não é de um bot válido.")
         now = self.now()
-        trial_expires = now if gave_up_before else now + timedelta(minutes=TRIAL_MINUTES)
+        trial_expires = now if gave_up_before else now + timedelta(minutes=self.trial_minutes())
         tenant_id = db.create_tenant(ctx.user_id, me["id"], me.get("username") or "",
                                      data["modules"], token,
                                      trial_expires_at=iso_of(trial_expires),
@@ -353,7 +367,7 @@ class MasterMixin:
         data["tenant_id"] = tenant_id
         db.set_session("master", 0, ctx.user_id, "await_sales_name", data)
         self.register_tenant_webhook(db.tenant(tenant_id))
-        trial_text = (f"🎁 Seu <b>teste grátis de {TRIAL_MINUTES} minutos</b> já "
+        trial_text = (f"🎁 Seu <b>teste grátis de {self.trial_label()}</b> já "
                       f"começou e vai até às <b>{self.fmt_brt(trial_expires)}</b>.\n\n"
                       "Você já tem acesso total ao bot: pode vender e "
                       "personalizar tudo.\n\n"
@@ -716,6 +730,7 @@ class MasterMixin:
                 f"📣 Canal: {esc(self.channel() or 'não configurado')}\n\n"
                 f"🏦 Gateway da taxa: "
                 f"{esc(pix.GATEWAYS[self.master_gateway()][0] if self.master_gateway() else 'não configurado')}\n\n"
+                f"🎁 Tempo de teste grátis: <b>{self.trial_label()}</b>\n\n"
                 f"⏰ Lembrete de pagamento a cada {self.reminder_interval_hours()}h\n\n"
                 f"🗄️ Backup automático: "
                 f"{'ligado às ' + self.backup_auto_time() if self.backup_auto_enabled() else 'desligado'}\n\n"
@@ -724,7 +739,7 @@ class MasterMixin:
                  [("🚫 Banidos", "a:banned"), ("🤖 Bots", "a:bots")],
                  [("💳 Editar taxa", "a:fee"), ("📣 Canal", "a:channel")],
                  [("💳 Pagamentos e gateways", "a:gateway"), ("⏰ Lembretes", "a:reminders")],
-                 [("🗄️ Backup geral", "a:backup")],
+                 [("🎁 Tempo de teste", "a:trial"), ("🗄️ Backup geral", "a:backup")],
                  [("⬅️ Voltar", "m:home")]])
         if cb.startswith(("a:users", "a:clients", "a:banned")):
             parts = cb.split(":")
@@ -761,6 +776,33 @@ class MasterMixin:
                 f"{FIRST_REMINDER_DELAY_HOURS}h depois e então a cada "
                 f"<b>{self.reminder_interval_hours()}h</b> (atual).\n\n"
                 "Envie o novo intervalo em horas (ex.: 24):")
+        if cb == "a:trial":
+            return ctx.show(
+                "🎁 <b>Tempo de teste grátis</b>\n\n"
+                f"Atual: <b>{self.trial_label()}</b>\n\n"
+                "É o tempo que cada bot novo fica liberado com acesso "
+                "total antes de travar aguardando o pagamento da taxa.\n\n"
+                "Vale para os <b>próximos bots criados</b> (quem já está "
+                "em teste mantém o prazo dele).\n\n"
+                "Escolha um tempo ou toque em digitar outro valor:",
+                [[("5 minutos", "a:trialset:5"), ("10 minutos", "a:trialset:10")],
+                 [("20 minutos", "a:trialset:20"), ("30 minutos", "a:trialset:30")],
+                 [("1 hora", "a:trialset:60"), ("2 horas", "a:trialset:120")],
+                 [("✏️ Digitar outro valor", "a:trialcustom")],
+                 [("⬅️ ADM", "a:home")]])
+        if cb.startswith("a:trialset:"):
+            minutes = int(cb.split(":")[2])
+            db.set("trial_minutes", minutes)
+            return ctx.show(
+                f"✅ Tempo de teste atualizado para <b>{self.trial_label()}</b>.\n\n"
+                "Vale para os próximos bots criados e já aparece nos textos "
+                "do bot principal.",
+                [[("🎁 Tempo de teste", "a:trial")], [("👑 ADM", "a:home")]])
+        if cb == "a:trialcustom":
+            db.set_session("master", 0, ctx.user_id, "admin_trial", {})
+            return ctx.show(
+                "🎁 <b>Tempo de teste grátis</b>\n\n"
+                "Envie a duração em <b>minutos</b> (ex.: 15, 45, 90):")
         if cb == "a:backup":
             return self._admin_backup(ctx)
         if cb == "a:backupnow":
@@ -957,6 +999,20 @@ class MasterMixin:
                             "quem já criou o bot e ainda não pagou: os lembretes e o "
                             "próximo Pix gerado já mostram o valor novo.",
                             [[("👑 ADM", "a:home")]])
+        if state == "admin_trial":
+            try:
+                minutes = int(re.sub(r"\D", "", ctx.text) or 0)
+            except ValueError:
+                minutes = 0
+            if not 1 <= minutes <= 60 * 24 * 7:
+                return ctx.show("Envie um número de minutos entre 1 e 10080 "
+                                "(ex.: 15, 30, 60).")
+            db.set("trial_minutes", minutes)
+            db.clear_session("master", 0, ctx.user_id)
+            return ctx.show(
+                f"✅ Tempo de teste atualizado para <b>{self.trial_label()}</b>.\n\n"
+                "Vale para os próximos bots criados.",
+                [[("🎁 Tempo de teste", "a:trial")], [("👑 ADM", "a:home")]])
         if state == "admin_reminders":
             try:
                 hours = int(ctx.text.strip())

@@ -1,7 +1,7 @@
 """Painel central: um processo para o bot principal + todos os bots dos clientes."""
 import logging
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import pix
 from .common import parse_update
@@ -10,11 +10,14 @@ from .gateways import GatewayMixin
 from .master import MasterMixin
 from .telegram import TelegramClient, TelegramError
 from .tenant import TenantMixin
+from .tenant_admin import TenantAdminMixin
+from .tenant_admin2 import TenantAdmin2Mixin
 
 log = logging.getLogger("painel")
 
 
-class Panel(GatewayMixin, MasterMixin, TenantMixin):
+class Panel(GatewayMixin, MasterMixin, TenantMixin, TenantAdminMixin,
+            TenantAdmin2Mixin):
     def __init__(self, db, master_token, master_admin_id, public_url="",
                  channel_id="", channel_url="", default_fee=1000,
                  telegram_factory=None, pix_create=None, pix_check=None, clock=None):
@@ -198,22 +201,50 @@ class Panel(GatewayMixin, MasterMixin, TenantMixin):
             return True  # outro caminho já liquidou
         if payment["purpose"] == "activation":
             self.activate_tenant(payment["target_tenant_id"])
+        elif payment["purpose"] == "purchase":
+            # Pix direto na compra: cria o pedido e entrega
+            self.fulfill_purchase(payment)
         else:
+            wallet_module = payment["wallet_module"] or "store"
             db.credit(payment["tenant_id"], payment["user_id"], payment["amount"],
-                      "Depósito Pix", "PIX" + payment["ref"])
+                      "Depósito Pix", "PIX" + payment["ref"],
+                      module=wallet_module)
+            # promoção saldo em dobro/triplo por faixas (se ativa)
+            if db.tget(payment["tenant_id"], "balance_promo_on") == "1":
+                best = 1
+                for n in (1, 2):
+                    if db.tget(payment["tenant_id"],
+                               f"balance_promo{n}_on") == "1":
+                        try:
+                            minimum = int(db.tget(
+                                payment["tenant_id"],
+                                f"balance_promo{n}_min") or 0)
+                            mult = int(db.tget(
+                                payment["tenant_id"],
+                                f"balance_promo{n}_mult") or 1)
+                        except ValueError:
+                            continue
+                        if payment["amount"] >= minimum:
+                            best = max(best, mult)
+                if best > 1:
+                    db.credit(payment["tenant_id"], payment["user_id"],
+                              payment["amount"] * (best - 1),
+                              f"Bônus promoção saldo {best}x",
+                              "BONUS" + payment["ref"],
+                              module=wallet_module)
             try:
                 tenant = db.tenant(payment["tenant_id"])
                 self.tenant_client(tenant).send_message(
                     payment["user_id"],
                     f"✅ Depósito confirmado! Saldo atual: "
-                    f"<b>{__import__('painel.db', fromlist=['money']).money(db.balance(payment['tenant_id'], payment['user_id']))}</b>")
+                    f"<b>{__import__('painel.db', fromlist=['money']).money(db.balance(payment['tenant_id'], payment['user_id'], payment['wallet_module'] or 'store'))}</b>")
             except TelegramError:
                 pass
         return True
 
     def poll_pending_payments(self, limit=50, scope=None):
         """Confirma pendentes consultando o provedor. scope=None: todos;
-        scope=0: só taxas (master); scope>0: só depósitos daquele tenant.
+        scope=0: só taxas (master); scope>0: só depósitos/compras daquele tenant.
         É o único caminho de confirmação — callback Pix nunca credita
         pelo corpo, só dispara esta consulta no escopo dele."""
         settled = 0
@@ -228,7 +259,8 @@ class Panel(GatewayMixin, MasterMixin, TenantMixin):
         else:
             rows = self.db.q(
                 "SELECT * FROM payments WHERE status='pending' "
-                "AND purpose='deposit' AND tenant_id=? ORDER BY id LIMIT ?",
+                "AND purpose IN ('deposit','purchase') AND tenant_id=? "
+                "ORDER BY id LIMIT ?",
                 (scope, limit))
         for payment in rows:
             try:
@@ -237,3 +269,92 @@ class Panel(GatewayMixin, MasterMixin, TenantMixin):
             except Exception:
                 log.exception("poll pagamento %s", payment["id"])
         return settled
+
+
+    def process_tenant_jobs(self):
+        """Resumo diário 23h55, backup do tenant 03h e automação de
+        pedidos reais (recarga/gigas pendentes), por tenant ativo."""
+        from zoneinfo import ZoneInfo
+        from .common import Ctx
+        now = self.now().astimezone(ZoneInfo("America/Sao_Paulo"))
+        today = now.date().isoformat()
+        for tenant in self.db.q(
+                "SELECT * FROM tenants WHERE status='active'"):
+            tid = tenant["id"]
+            # automação de pedidos reais
+            if self.db.tget(tid, "auto_process") == "1":
+                for order in self.db.q(
+                        "SELECT * FROM orders WHERE tenant_id=? AND "
+                        "status='pending' AND module IN ('recarga','gigas') "
+                        "ORDER BY id LIMIT 20", (tid,)):
+                    cur = self.db.x(
+                        "UPDATE orders SET status='completed', "
+                        "finished_at=? WHERE id=? AND status='pending'",
+                        (now.isoformat(timespec="seconds"), order["id"]))
+                    if cur.rowcount == 1:
+                        try:
+                            self.tenant_client(tenant).send_message(
+                                order["user_id"],
+                                f"✅ <b>Pedido #{order['id']} concluído!</b>"
+                                f"\n\n{order['title']}")
+                        except TelegramError:
+                            pass
+            # resumo diário às 23h55 (Brasília = relógio do painel)
+            if now.hour == 23 and now.minute >= 55 and \
+                    self.db.tget(tid, "daily_summary_on", "1") == "1" and \
+                    self.db.tget(tid, "daily_summary_last") != today:
+                self.db.tset(tid, "daily_summary_last", today)
+                try:
+                    self.tenant_client(tenant).send_message(
+                        tenant["owner_id"],
+                        self.daily_summary_text(tenant))
+                except TelegramError:
+                    pass
+            # backup automático do tenant às 03h
+            if now.hour == 3 and \
+                    self.db.tget(tid, "tenant_backup_auto", "1") == "1" and \
+                    self.db.tget(tid, "tenant_backup_last") != today:
+                self.db.tset(tid, "tenant_backup_last", today)
+                ctx = Ctx(panel=self, client=self.tenant_client(tenant),
+                          user_id=tenant["owner_id"],
+                          chat_id=tenant["owner_id"], tenant=tenant)
+                try:
+                    self._adm2_backup_generate(ctx, automatic=True)
+                except Exception:
+                    pass
+
+    def process_announcements(self):
+        """Anúncios automáticos dos clientes (canal ou privado opt-in)."""
+        from .db import iso_of, parse_iso
+        now = self.now()
+        sent = 0
+        for ann in self.db.q(
+                "SELECT * FROM announcements WHERE active=1"):
+            last = parse_iso(ann["last_sent_at"])
+            if last and now < last + timedelta(
+                    hours=ann["interval_hours"]):
+                continue
+            tenant = self.db.tenant(ann["tenant_id"])
+            if not tenant or tenant["status"] != "active":
+                continue
+            if self.db.tget(tenant["id"], "store_closed") == "1":
+                continue
+            self.db.x("UPDATE announcements SET last_sent_at=? WHERE id=?",
+                      (iso_of(now), ann["id"]))
+            if ann["destination"] == "channel":
+                if self.notify_tenant_channel(tenant, ann["text"],
+                                              force=True):
+                    sent += 1
+            else:
+                users = self.db.q(
+                    "SELECT user_id FROM tenant_users WHERE tenant_id=? "
+                    "AND banned=0 AND announce_optin=1 AND user_id<>?",
+                    (tenant["id"], tenant["owner_id"]))
+                for u in users:
+                    try:
+                        self.tenant_client(tenant).send_message(
+                            u["user_id"], ann["text"])
+                        sent += 1
+                    except TelegramError:
+                        pass
+        return sent
