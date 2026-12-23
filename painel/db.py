@@ -25,7 +25,9 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS users(
   tg_id INTEGER PRIMARY KEY, username TEXT DEFAULT '', first_name TEXT DEFAULT '',
-  banned INTEGER DEFAULT 0, created_at TEXT, channel_notified_at TEXT);
+  banned INTEGER DEFAULT 0, created_at TEXT, channel_notified_at TEXT,
+  ban_scope TEXT DEFAULT '', channel_banned INTEGER DEFAULT 0,
+  banned_at TEXT);
 CREATE TABLE IF NOT EXISTS tenants(
   id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL,
   bot_tg_id INTEGER, username TEXT DEFAULT '', sales_name TEXT DEFAULT '',
@@ -34,7 +36,8 @@ CREATE TABLE IF NOT EXISTS tenants(
   support_username TEXT DEFAULT '', welcome_image TEXT DEFAULT '',
   banned INTEGER DEFAULT 0, created_at TEXT, activated_at TEXT,
   trial_expires_at TEXT, trial_warned_at TEXT,
-  last_reminder_at TEXT, next_reminder_at TEXT);
+  last_reminder_at TEXT, next_reminder_at TEXT,
+  activation_kind TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_tenants_owner ON tenants(owner_id);
 CREATE INDEX IF NOT EXISTS idx_tenants_token_hash ON tenants(token_hash);
 CREATE TABLE IF NOT EXISTS tenant_settings(
@@ -243,6 +246,30 @@ class DB:
                 if have and col not in have:
                     self.conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        # ADM da dona: origem da ativação (pago/grátis/manual) e alcance do
+        # banimento (só pessoa+canal x pessoa+canal+bots)
+        for table, cols in {
+            "users": (("ban_scope", "TEXT DEFAULT ''"),
+                      ("channel_banned", "INTEGER DEFAULT 0"),
+                      ("banned_at", "TEXT")),
+            "tenants": (("activation_kind", "TEXT DEFAULT ''"),),
+        }.items():
+            have = {r[1] for r in
+                    self.conn.execute(f"PRAGMA table_info({table})")}
+            for col, ddl in cols:
+                if have and col not in have:
+                    self.conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        # quem já estava banido no modelo antigo tinha os bots bloqueados
+        self.conn.execute(
+            "UPDATE users SET ban_scope='bots' WHERE banned=1 "
+            "AND (ban_scope IS NULL OR ban_scope='')")
+        # ativação antiga com Pix da taxa pago = pago de verdade
+        self.conn.execute(
+            "UPDATE tenants SET activation_kind='paid' WHERE status='active' "
+            "AND (activation_kind IS NULL OR activation_kind='') AND EXISTS "
+            "(SELECT 1 FROM payments p WHERE p.target_tenant_id=tenants.id "
+            "AND p.purpose='activation' AND p.status='paid')")
         wcols = {r[1] for r in self.conn.execute("PRAGMA table_info(wallets)")}
         if wcols and "module" not in wcols:
             # carteiras separadas por módulo: saldo antigo vai para Store
@@ -303,7 +330,8 @@ class DB:
                   support_username TEXT DEFAULT '', welcome_image TEXT DEFAULT '',
                   banned INTEGER DEFAULT 0, created_at TEXT, activated_at TEXT,
                   trial_expires_at TEXT, trial_warned_at TEXT,
-                  last_reminder_at TEXT, next_reminder_at TEXT)""")
+                  last_reminder_at TEXT, next_reminder_at TEXT,
+                  activation_kind TEXT DEFAULT '')""")
             common = ",".join(cols)
             self.conn.execute(
                 f"INSERT INTO tenants_new({common}) SELECT {common} FROM tenants")

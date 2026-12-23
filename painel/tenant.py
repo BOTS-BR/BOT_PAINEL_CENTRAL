@@ -40,11 +40,16 @@ class TenantMixin:
                                        tenant["owner_id"],
                                        "Abrir a loja", "ADM da loja")
         owner_row = db.user(tenant["owner_id"])
-        if tenant["status"] in ("revoked", "deleted") or tenant["banned"] \
-                or (owner_row and owner_row["banned"]):
+        # banir só a pessoa (escopo 'person') NÃO bloqueia o bot dela;
+        # só o escopo 'bots' (ou banimento antigo) tira o bot do ar
+        owner_bots_banned = bool(owner_row and owner_row["banned"] and
+                                 (owner_row["ban_scope"] or "bots") == "bots")
+        if tenant["status"] in ("revoked", "deleted") or tenant["banned"]:
             return ctx.show("🚫 Este bot está indisponível no momento.")
         if tenant["status"] == "suspended":
             return ctx.show("⏸️ Este bot está temporariamente suspenso.")
+        if owner_bots_banned:
+            return ctx.show("🚫 Este bot está indisponível no momento.")
         if self.trial_locked(tenant):
             # teste grátis acabou e a taxa não foi paga: trava total
             # (dono não mexe em nada, cliente final também bloqueado)

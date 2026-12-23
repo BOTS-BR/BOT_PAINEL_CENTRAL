@@ -115,14 +115,29 @@ Combinações prontas oferecidas na criação, por exemplo:
 Quem tem o ID em `MASTER_ADMIN_ID` acessa o painel administrativo no bot
 principal:
 
-- **Usuários** — todo mundo que já passou pelo bot principal.
-- **Clientes** — quem já pagou e tem bot ativo.
-- **Banidos** — usuários/bots banidos.
-- **Ativar / desativar** um bot de cliente (suspender temporariamente).
-- **Revogar** um bot: ele sai da plataforma (o token continua sendo do
-  cliente e pode funcionar em outro lugar, mas **não neste painel**; para
-  voltar, ele precisa criar e pagar de novo).
-- **Banir** cliente ou bot.
+- **Usuários / Clientes / Banidos** — listas paginadas com **cada pessoa
+  clicável**: abre o perfil (nome, @, ID, cadastro, verificado no canal
+  ou não, banido ou não) com **todos os bots dela e o plano de cada um
+  bem claro**: 🎁 em teste grátis (com tempo restante, ainda não pagou),
+  🔒 travado aguardando pagamento, 💎 pago permanente, 🎁 grátis
+  permanente (cortesia) ou ⏸️ suspenso. Tem **🔎 Pesquisar usuário** por
+  ID ou @username. A origem da ativação fica registrada
+  (`activation_kind`: pago no Pix, marcado como pago no ADM ou cortesia);
+  ativações antigas com Pix pago são reconhecidas automaticamente.
+- **✏️ Editar plano** (perfil → bot → editar plano, tudo com confirmação
+  e valendo na hora, avisando o dono): dar teste grátis (10 min a 7
+  dias), estender o teste, ativar permanente grátis, marcar como pago,
+  tirar o acesso (suspender), reativar, revogar, excluir a criação e
+  banir/desbanir só aquele bot.
+- **Banir pessoa com escolha de alcance**: (a) **só a pessoa** — banida
+  do bot principal e removida/banida do canal de notificações
+  (`banChatMember`), com os bots dela **continuando a funcionar**; ou
+  (b) **pessoa + bots** — além disso todos os bots são suspensos.
+  **Desbanir** restaura o acesso, desbane do canal (a pessoa entra de
+  novo pelo link) e reativa os bots suspensos pelo banimento. Se o canal
+  não estiver configurado ou o bot principal não for ADM dele, o ADM
+  avisa sem travar o resto. Banir um bot específico continua existindo.
+- **Canal** — trocar o canal, definir o link de entrada ou remover.
 - **Editar a taxa** de ativação (valor padrão inicial vem de
   `ACTIVATION_FEE_CENTS`). O valor novo vale também para quem já criou o
   bot e ainda não pagou.
@@ -132,8 +147,9 @@ principal:
   ativar/desativar, webhook exclusivo e Pix pagos.
 - **Lembretes** — intervalo (em horas) dos lembretes de pagamento depois
   do fim do teste grátis e do lembrete de 1h (padrão: 24h).
-- **Ativação manual gratuita** — liberar um bot sem pagamento (cortesia,
-  teste, parceria etc.). Não posta no canal (só contratação paga posta).
+- **Ativação manual** — gratuita (cortesia) ou marcada como paga, pelo
+  Editar plano do bot. Não posta no canal (só contratação paga no Pix
+  posta).
 - **Backup geral** — gerar na hora um ZIP com o banco completo de todos
   os clientes (veja a seção Backup abaixo), ligar/desligar e mudar o
   horário do backup automático diário, e restaurar um backup.

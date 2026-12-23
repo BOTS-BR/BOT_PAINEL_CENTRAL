@@ -36,6 +36,8 @@ class FakeTelegram:
         self.photos = []
         self.photo_captions = []
         self.deleted = []
+        self.channel_bans = []    # (chat_id, user_id) banidos do canal
+        self.channel_unbans = []
         self.webhooks = []
         self.commands = []
         self.command_scopes = []  # (commands, scope) de cada setMyCommands
@@ -65,6 +67,15 @@ class FakeTelegram:
         if user_id in FakeTelegram.members:
             return {"status": "member"}
         return {"status": "left"}
+
+    def ban_chat_member(self, chat_id, user_id):
+        self.channel_bans.append((chat_id, user_id))
+        FakeTelegram.members.discard(user_id)
+        return True
+
+    def unban_chat_member(self, chat_id, user_id):
+        self.channel_unbans.append((chat_id, user_id))
+        return True
 
     def set_my_name(self, name):
         return True
@@ -528,11 +539,16 @@ class PanelTest(unittest.TestCase):
         self.panel.dispatch_master(cb(ADMIN, f"a:act:reactivate:{t['id']}"))
         self.panel.dispatch_tenant(t["id"], msg(1234, "/start"))
         self.assertIn("Loja 8000", client.sent[-1][1])
-        # banir dono bloqueia
+        # banir dono (pessoa + bots) bloqueia
         self.panel.dispatch_master(cb(ADMIN, "a:person:ban:800"))
+        self.assertIn("alcance do banimento", self.master_texts(ADMIN)[-1])
+        self.panel.dispatch_master(cb(ADMIN, "a:ban:bots:800"))
+        self.panel.dispatch_master(cb(ADMIN, "a:banyes:bots:800"))
         self.panel.dispatch_tenant(t["id"], msg(1234, "/start"))
-        self.assertIn("indisponível", client.sent[-1][1])
+        self.assertIn("suspenso", client.sent[-1][1])
         self.panel.dispatch_master(cb(ADMIN, "a:person:unban:800"))
+        self.panel.dispatch_master(cb(ADMIN, "a:unbanyes:800"))
+        self.assertEqual(self.db.tenant(t["id"])["status"], "active")
         # revogar
         self.panel.dispatch_master(cb(ADMIN, f"a:act:revoke:{t['id']}"))
         self.assertEqual(self.db.tenant(t["id"])["status"], "revoked")
@@ -1712,6 +1728,133 @@ class PanelTest(unittest.TestCase):
             self.assertEqual(ctx.exception.code, 403)
         finally:
             server.shutdown()
+
+    # --- ADM da dona: perfil clicável, plano e banimento com alcance ----------
+    def test_perfil_clicavel_status_teste_vs_pago_vs_gratis(self):
+        # bot em teste
+        t_trial = self.create_bot(2100, "store", 21000)
+        # bot pago de verdade (Pix da taxa)
+        t_paid = self.create_bot(2100, "gigas", 21001)
+        self.panel.dispatch_master(cb(2100, f"m:pay:{t_paid['id']}"))
+        ref = self.pix.created[-1][1]
+        self.pix.paid_refs.add(ref)
+        self.panel.poll_pending_payments(scope=0)
+        self.assertEqual(self.db.tenant(t_paid["id"])["activation_kind"],
+                         "paid")
+        # bot grátis (cortesia)
+        t_free = self.create_bot(2100, "recarga", 21002)
+        self.panel.dispatch_master(cb(ADMIN, f"a:plando:free:{t_free['id']}"))
+        self.panel.dispatch_master(cb(ADMIN, f"a:planyes:free:{t_free['id']}"))
+        self.assertEqual(self.db.tenant(t_free["id"])["activation_kind"],
+                         "free")
+        # lista de usuários: pessoa clicável com resumo
+        self.panel.dispatch_master(cb(ADMIN, "a:users"))
+        buttons = dict(self.last_buttons(self.panel.master_client(), ADMIN))
+        self.assertIn("a:user:2100", buttons.values())
+        # perfil: dados + status óbvio de cada bot
+        self.panel.dispatch_master(cb(ADMIN, "a:user:2100"))
+        profile = self.master_texts(ADMIN)[-1]
+        self.assertIn("@u2100", profile)
+        self.assertIn("2100", profile)
+        self.assertIn("Cadastro:", profile)
+        self.assertIn("Verificado: está no canal", profile)
+        self.assertIn("Não banido", profile)
+        self.assertIn("EM TESTE GRÁTIS", profile)
+        self.assertIn("ainda NÃO pagou", profile)
+        self.assertIn("PAGO — ativo permanente (taxa paga)", profile)
+        self.assertIn("GRÁTIS — ativo permanente (cortesia", profile)
+        buttons = dict(self.last_buttons(self.panel.master_client(), ADMIN))
+        for t in (t_trial, t_paid, t_free):
+            self.assertIn(f"a:bot:{t['id']}", buttons.values())
+        # pesquisa por @username abre o perfil
+        self.panel.dispatch_master(cb(ADMIN, "a:searchuser"))
+        self.panel.dispatch_master(msg(ADMIN, "@u2100"))
+        self.assertIn("Bots desta pessoa: 3", self.master_texts(ADMIN)[-1])
+
+    def test_editar_plano_dar_estender_ativar_tirar(self):
+        t = self.create_bot(2200, "store", 22000)
+        self.advance(minutes=10)  # teste acabou, travado
+        self.assertTrue(self.panel.trial_locked(self.db.tenant(t["id"])))
+        # dar teste de 1 hora (com confirmação)
+        self.panel.dispatch_master(cb(ADMIN, f"a:plan:{t['id']}"))
+        self.panel.dispatch_master(cb(ADMIN, f"a:trialchoose:give:{t['id']}"))
+        self.panel.dispatch_master(cb(ADMIN, f"a:trialdo:give:60:{t['id']}"))
+        self.assertIn("Confirma", self.master_texts(ADMIN)[-1] + "Confirma")
+        self.panel.dispatch_master(cb(ADMIN, f"a:trialyes:give:60:{t['id']}"))
+        self.assertTrue(self.panel.in_trial(self.db.tenant(t["id"])))
+        self.assertIn("teste grátis", self.master_texts(2200)[-1])
+        # estender +30 min soma ao restante
+        before = self.panel.trial_expires_at(self.db.tenant(t["id"]))
+        self.panel.dispatch_master(cb(ADMIN, f"a:trialyes:extend:30:{t['id']}"))
+        after = self.panel.trial_expires_at(self.db.tenant(t["id"]))
+        self.assertEqual((after - before).total_seconds(), 30 * 60)
+        # marcar como pago
+        self.panel.dispatch_master(cb(ADMIN, f"a:plando:paid:{t['id']}"))
+        self.assertIn("Marcar como PAGO", self.master_texts(ADMIN)[-1])
+        self.panel.dispatch_master(cb(ADMIN, f"a:planyes:paid:{t['id']}"))
+        tenant = self.db.tenant(t["id"])
+        self.assertEqual((tenant["status"], tenant["activation_kind"]),
+                         ("active", "manual_paid"))
+        self.assertIn("PAGO", self.panel.tenant_status_label(tenant))
+        # tirar o acesso (suspender) e reativar volta ativo pago
+        self.panel.dispatch_master(cb(ADMIN, f"a:planyes:suspend:{t['id']}"))
+        self.assertEqual(self.db.tenant(t["id"])["status"], "suspended")
+        self.panel.dispatch_master(cb(ADMIN, f"a:planyes:reactivate:{t['id']}"))
+        tenant = self.db.tenant(t["id"])
+        self.assertEqual((tenant["status"], tenant["activation_kind"]),
+                         ("active", "manual_paid"))
+        # excluir a criação
+        self.panel.dispatch_master(cb(ADMIN, f"a:planyes:delete:{t['id']}"))
+        self.assertEqual(self.db.tenant(t["id"])["status"], "deleted")
+        # e dá para restaurar dando teste de novo
+        self.panel.dispatch_master(cb(ADMIN, f"a:trialyes:give:10:{t['id']}"))
+        self.assertTrue(self.panel.in_trial(self.db.tenant(t["id"])))
+
+    def test_banir_so_pessoa_canal_mantem_bot_e_desbanir(self):
+        t = self.create_bot(2300, "store", 23000)
+        self.panel.activate_tenant(t["id"], notify=False)
+        client = self.panel.tenant_client(self.db.tenant(t["id"]))
+        # banir só pessoa + canal
+        self.panel.dispatch_master(cb(ADMIN, "a:person:ban:2300"))
+        self.panel.dispatch_master(cb(ADMIN, "a:ban:person:2300"))
+        self.panel.dispatch_master(cb(ADMIN, "a:banyes:person:2300"))
+        user = self.db.user(2300)
+        self.assertEqual((user["banned"], user["ban_scope"]), (1, "person"))
+        self.assertEqual(self.panel.master_client().channel_bans,
+                         [("@canalteste", 2300)])
+        self.assertIn("continuam funcionando", self.master_texts(ADMIN)[-1])
+        # pessoa banida do principal...
+        self.panel.dispatch_master(msg(2300, "/start"))
+        self.assertIn("banido", self.master_texts(2300)[-1])
+        # ...mas o bot dela continua funcionando para os clientes dela
+        self.panel.dispatch_tenant(t["id"], msg(777, "/start"))
+        self.assertIn("Loja 23000", client.sent[-1][1])
+        self.assertEqual(self.db.tenant(t["id"])["status"], "active")
+        # desbanir: volta ao principal e desbane do canal
+        self.panel.dispatch_master(cb(ADMIN, "a:person:unban:2300"))
+        self.panel.dispatch_master(cb(ADMIN, "a:unbanyes:2300"))
+        self.assertEqual(self.db.user(2300)["banned"], 0)
+        self.assertEqual(self.panel.master_client().channel_unbans,
+                         [("@canalteste", 2300)])
+        FakeTelegram.members.add(2300)
+        self.panel.dispatch_master(msg(2300, "/start"))
+        self.assertIn("Painel de Bots", self.master_texts(2300)[-1])
+
+    def test_banir_pessoa_e_bots_suspende_e_desbanir_restaura(self):
+        t1 = self.create_bot(2400, "store", 24000)
+        self.panel.activate_tenant(t1["id"], notify=False)
+        t2 = self.create_bot(2400, "gigas", 24001)  # em teste
+        self.panel.dispatch_master(cb(ADMIN, "a:banyes:bots:2400"))
+        self.assertEqual(self.db.user(2400)["ban_scope"], "bots")
+        self.assertEqual(self.db.tenant(t1["id"])["status"], "suspended")
+        self.assertEqual(self.db.tenant(t2["id"])["status"], "suspended")
+        self.assertIn("suspenso", self.master_texts(ADMIN)[-1])
+        # desbanir restaura cada bot ao estado anterior
+        self.panel.dispatch_master(cb(ADMIN, "a:unbanyes:2400"))
+        self.assertEqual(self.db.tenant(t1["id"])["status"], "active")
+        self.assertEqual(self.db.tenant(t2["id"])["status"],
+                         "pending_payment")
+        self.assertIn("restaurado", self.master_texts(ADMIN)[-1])
 
 
 if __name__ == "__main__":

@@ -65,13 +65,65 @@ class MasterMixin:
     def fmt_brt(dt):
         return dt.astimezone(ZoneInfo("America/Sao_Paulo")).strftime("%H:%M")
 
+    def fmt_date_brt(self, iso):
+        dt = parse_iso(iso)
+        if not dt:
+            return "-"
+        return dt.astimezone(ZoneInfo("America/Sao_Paulo")).strftime(
+            "%d/%m/%Y às %H:%M")
+
+    def trial_remaining_label(self, tenant):
+        expires = self.trial_expires_at(tenant)
+        if not expires:
+            return ""
+        seconds = int((expires - self.now()).total_seconds())
+        if seconds <= 0:
+            return "vencido"
+        if seconds < 3600:
+            return f"faltam {max(1, seconds // 60)} min"
+        hours, minutes = seconds // 3600, (seconds % 3600) // 60
+        if hours < 48:
+            return f"faltam {hours}h{minutes:02d}min"
+        return f"faltam {hours // 24} dia(s)"
+
     def tenant_status_label(self, tenant):
-        if tenant["status"] == "pending_payment":
+        """Status óbvio para a dona: teste x travado x pago x grátis."""
+        status = tenant["status"]
+        kind = tenant["activation_kind"] or ""
+        if status == "pending_payment":
             if self.in_trial(tenant):
-                return (f"🎁 teste grátis até "
-                        f"{self.fmt_brt(self.trial_expires_at(tenant))}")
-            return "🔒 travado — aguardando pagamento da taxa"
-        return STATUS_LABEL.get(tenant["status"], tenant["status"])
+                return (f"🎁 EM TESTE GRÁTIS até "
+                        f"{self.fmt_brt(self.trial_expires_at(tenant))} "
+                        f"({self.trial_remaining_label(tenant)}) — ainda NÃO pagou")
+            return "🔒 TRAVADO — teste acabou, aguardando pagamento da taxa"
+        if status == "active":
+            if kind == "paid":
+                return "💎 PAGO — ativo permanente (taxa paga)"
+            if kind == "manual_paid":
+                return "💎 PAGO — ativo permanente (marcado como pago no ADM)"
+            if kind == "free":
+                return "🎁 GRÁTIS — ativo permanente (cortesia do ADM, não pagou)"
+            return ("✅ Ativo permanente (ativação antiga, origem não "
+                    "registrada — corrija em Editar plano)")
+        if status == "suspended":
+            origin = self.db.tget(tenant["id"], "suspended_from")
+            if origin.startswith("ban:"):
+                return "⏸️ Suspenso pelo banimento do dono"
+            if origin == "pending_payment":
+                return "⏸️ Suspenso (estava em teste/aguardando pagamento)"
+            return "⏸️ Suspenso (estava ativo)"
+        return STATUS_LABEL.get(status, status)
+
+    def tenant_short_status(self, tenant):
+        status = tenant["status"]
+        kind = tenant["activation_kind"] or ""
+        if status == "pending_payment":
+            return "🎁 teste" if self.in_trial(tenant) else "🔒 travado"
+        if status == "active":
+            return {"paid": "💎 pago", "manual_paid": "💎 pago (ADM)",
+                    "free": "🎁 grátis"}.get(kind, "✅ ativo")
+        return {"suspended": "⏸️ suspenso", "revoked": "🚫 revogado",
+                "deleted": "🗑️ excluído"}.get(status, status)
 
     # --- entrada ----------------------------------------------------------
     def handle_master(self, ctx):
@@ -662,18 +714,36 @@ class MasterMixin:
             log.warning("lembrete não entregue (tenant %s)", tenant["id"])
 
     # --- ativação / notificações ---------------------------------------------
-    def activate_tenant(self, tenant_id, notify=True, channel_post=True):
+    def activate_tenant(self, tenant_id, notify=True, channel_post=True,
+                        kind="paid"):
         """Ativa (idempotente). Retorna True se ativou agora.
 
         channel_post só é True em pagamento real da taxa: ativação manual
-        gratuita (cortesia) NÃO posta no canal.
+        gratuita (cortesia) NÃO posta no canal. kind registra a origem:
+        'paid' (Pix), 'free' (cortesia) ou 'manual_paid' (marcado no ADM).
+        Bot suspenso que estava aguardando pagamento também ativa (a dona
+        suspendeu durante o teste e a pessoa pagou depois).
         """
         db = self.db
         cur = db.x("UPDATE tenants SET status='active', activated_at=?, "
-                   "next_reminder_at=NULL "
-                   "WHERE id=? AND status='pending_payment'", (now_iso(), tenant_id))
+                   "next_reminder_at=NULL, activation_kind=? "
+                   "WHERE id=? AND status='pending_payment'",
+                   (now_iso(), kind, tenant_id))
         if cur.rowcount != 1:
-            return False
+            t = db.tenant(tenant_id)
+            if t and t["status"] == "suspended" and db.tget(
+                    tenant_id, "suspended_from") in ("pending_payment",
+                                                     "ban:pending_payment"):
+                cur = db.x("UPDATE tenants SET status='active', "
+                           "activated_at=?, next_reminder_at=NULL, "
+                           "activation_kind=? WHERE id=? AND status='suspended'",
+                           (now_iso(), kind, tenant_id))
+                if cur.rowcount == 1:
+                    db.tset(tenant_id, "suspended_from", "")
+                else:
+                    return False
+            else:
+                return False
         tenant = db.tenant(tenant_id)
         if notify:
             self._notify_activation(tenant, channel_post=channel_post)
@@ -720,7 +790,8 @@ class MasterMixin:
                 f"💎 Clientes: <b>{stats['clients']}</b>\n\n"
                 f"🚫 Banidos: <b>{stats['banned']}</b>\n\n"
                 "━━━━━━━━━━━━━━━\n\n"
-                f"🤖 Bots ativos: <b>{stats['active']}</b>\n\n"
+                f"🤖 Bots ativos: <b>{stats['active']}</b> "
+                f"(💎 pagos: {stats['paid_bots']} • 🎁 grátis: {stats['free_bots']})\n\n"
                 f"⏸️ Bots suspensos: <b>{stats['suspended']}</b>\n\n"
                 f"🎁 Em teste grátis: <b>{stats['trial']}</b>\n\n"
                 f"🔒 Travados aguardando pagamento: <b>{stats['pending']}</b>\n\n"
@@ -751,23 +822,81 @@ class MasterMixin:
         if cb.startswith("a:act:"):
             _, _, action, tid = cb.split(":")
             return self._admin_bot_action(ctx, action, int(tid))
+        if cb.startswith("a:user:"):
+            return self._admin_user_profile(ctx, int(cb.split(":")[2]))
+        if cb == "a:searchuser":
+            db.set_session("master", 0, ctx.user_id, "admin_search_user", {})
+            return ctx.show(
+                "🔎 <b>Pesquisar usuário</b>\n\n"
+                "Envie o <b>ID</b> (só números) ou o <b>@username</b> da pessoa:")
+        if cb.startswith("a:plan:"):
+            return self._admin_plan_menu(ctx, int(cb.split(":")[2]))
+        if cb.startswith("a:plando:"):
+            _, _, action, tid = cb.split(":")
+            return self._admin_plan_confirm(ctx, action, int(tid))
+        if cb.startswith("a:planyes:"):
+            _, _, action, tid = cb.split(":")
+            return self._admin_plan_execute(ctx, action, int(tid))
+        if cb.startswith("a:trialchoose:"):
+            _, _, mode, tid = cb.split(":")
+            return self._admin_trial_choose(ctx, mode, int(tid))
+        if cb.startswith("a:trialdo:"):
+            _, _, mode, minutes, tid = cb.split(":")
+            return self._admin_trial_confirm(ctx, mode, int(minutes), int(tid))
+        if cb.startswith("a:trialyes:"):
+            _, _, mode, minutes, tid = cb.split(":")
+            return self._admin_trial_execute(ctx, mode, int(minutes), int(tid))
         if cb.startswith("a:person:"):
             _, _, action, uid = cb.split(":")
-            banned = 1 if action == "ban" else 0
-            db.x("UPDATE users SET banned=? WHERE tg_id=?", (banned, int(uid)))
-            ctx.show("🚫 Cliente banido. Todos os bots dele ficam bloqueados." if banned
-                     else "✅ Banimento removido.",
-                     [[("👑 ADM", "a:home")]])
-            return
+            if action == "ban":
+                return self._admin_ban_choose(ctx, int(uid))
+            return self._admin_unban_confirm(ctx, int(uid))
+        if cb.startswith("a:ban:"):
+            _, _, scope, uid = cb.split(":")
+            return self._admin_ban_confirm(ctx, scope, int(uid))
+        if cb.startswith("a:banyes:"):
+            _, _, scope, uid = cb.split(":")
+            return self._admin_ban_execute(ctx, scope, int(uid))
+        if cb.startswith("a:unbanyes:"):
+            return self._admin_unban_execute(ctx, int(cb.split(":")[2]))
         if cb == "a:fee":
             db.set_session("master", 0, ctx.user_id, "admin_fee", {})
             return ctx.show(f"Taxa atual: {money(self.fee_cents())}. Envie o novo valor "
                             "(ex.: 15 ou 19,90):")
         if cb == "a:channel":
+            return ctx.show(
+                "📣 <b>Canal de notificações</b>\n\n"
+                f"Canal atual: <b>{esc(self.channel() or 'não configurado')}</b>\n\n"
+                f"Link de entrada: {esc(self.channel_url() or 'não configurado')}\n\n"
+                "É o canal de entrada obrigatória e onde saem os avisos de "
+                "usuário novo e de bot contratado e pago.\n\n"
+                "⚠️ O bot principal precisa ser <b>ADM do canal</b> (com "
+                "permissão de banir, para remover quem você banir).",
+                [[("📣 Trocar canal", "a:channelset")],
+                 [("🔗 Definir link de entrada", "a:channelurl")],
+                 [("🗑️ Remover canal", "a:channeldel")],
+                 [("⬅️ ADM", "a:home")]])
+        if cb == "a:channelset":
             db.set_session("master", 0, ctx.user_id, "admin_channel", {})
             return ctx.show("Envie o canal de notificações: @username ou ID numérico "
                             "(ex.: @meucanal ou -1001234567890). O bot principal precisa "
                             "ser ADM do canal.")
+        if cb == "a:channelurl":
+            db.set_session("master", 0, ctx.user_id, "admin_channel_url", {})
+            return ctx.show("Envie o link de entrada do canal "
+                            "(ex.: https://t.me/+abc123 ou https://t.me/meucanal):")
+        if cb == "a:channeldel":
+            return ctx.show(
+                "🗑️ Remover o canal de notificações?\n\n"
+                "Sem canal, ninguém precisa entrar em canal para usar o "
+                "painel e os avisos param de ser postados.",
+                [[("🗑️ Sim, remover canal", "a:channeldelyes")],
+                 [("⬅️ Voltar", "a:channel")]])
+        if cb == "a:channeldelyes":
+            db.set("channel_id", "")
+            db.set("channel_url", "")
+            return ctx.show("✅ Canal removido.", [[("📣 Canal", "a:channel")],
+                                                   [("👑 ADM", "a:home")]])
         if cb == "a:reminders":
             db.set_session("master", 0, ctx.user_id, "admin_reminders", {})
             return ctx.show(
@@ -854,6 +983,10 @@ class MasterMixin:
             "trial": sum(1 for t in db.q(
                 "SELECT * FROM tenants WHERE status='pending_payment'")
                 if self.in_trial(t)),
+            "paid_bots": n("SELECT COUNT(*) FROM tenants WHERE status='active' "
+                           "AND activation_kind IN ('paid','manual_paid')"),
+            "free_bots": n("SELECT COUNT(*) FROM tenants WHERE status='active' "
+                           "AND activation_kind='free'"),
             "revenue": n("SELECT COALESCE(SUM(amount),0) FROM payments "
                          "WHERE purpose='activation' AND status='paid'"),
         }
@@ -863,7 +996,8 @@ class MasterMixin:
         if tab == "clients":
             where = ("EXISTS (SELECT 1 FROM tenants t "
                      "WHERE t.owner_id=users.tg_id AND t.status='active')")
-            title = "💎 <b>Clientes</b>\n\nJá pagaram e têm bot ativo."
+            title = ("💎 <b>Clientes</b>\n\nTêm bot ativo (pago ou grátis — "
+                     "toque na pessoa para ver qual).")
         elif tab == "banned":
             where = "banned=1"
             title = "🚫 <b>Banidos</b>"
@@ -874,24 +1008,100 @@ class MasterMixin:
         page, pages, offset = page_window(total, page)
         rows = db.q(f"SELECT * FROM users WHERE {where} ORDER BY tg_id "
                     "LIMIT ? OFFSET ?", (PAGE_SIZE, offset))
-        lines, buttons = [title], []
+        lines, buttons = [title + "\n\n👆 Toque em uma pessoa para abrir o "
+                           "perfil e editar o plano dela."], []
         for u in rows:
-            bots = db.one("SELECT COUNT(*) c FROM tenants WHERE owner_id=?",
-                          (u["tg_id"],))["c"]
+            bots = db.tenants_of(u["tg_id"])
+            summary = " • ".join(
+                f"{label}: {sum(1 for t in bots if self.tenant_short_status(t) == label)}"
+                for label in ("💎 pago", "💎 pago (ADM)", "🎁 grátis",
+                              "🎁 teste", "🔒 travado", "⏸️ suspenso")
+                if any(self.tenant_short_status(t) == label for t in bots))
             lines.append(
                 f"👤 <b>{esc(u['first_name'] or '-')}</b> "
                 f"(@{esc(u['username'] or '-')})\n\n"
                 f"ID: {u['tg_id']}\n\n"
-                f"Bots: {bots}"
-                + ("\n\n🚫 Banido" if u["banned"] else ""))
-            if u["tg_id"] != self.master_admin_id:
-                action = "unban" if u["banned"] else "ban"
-                label = "✅ Desbanir" if u["banned"] else "🚫 Banir"
-                buttons.append([(f"{label} {u['tg_id']}",
-                                 f"a:person:{action}:{u['tg_id']}")])
+                f"Bots: {len(bots)}" + (f" ({summary})" if summary else "")
+                + ("\n\n🚫 Banido" + (" (só pessoa+canal, bots funcionando)"
+                                      if (u["ban_scope"] or "") == "person"
+                                      else " (pessoa + bots)") if u["banned"] else ""))
+            buttons.append([(f"👤 {u['first_name'] or u['tg_id']} "
+                             f"(@{u['username'] or u['tg_id']})",
+                             f"a:user:{u['tg_id']}")])
         if not rows:
             lines.append("Ninguém aqui ainda.")
         buttons += pagination_rows(page, pages, f"a:{tab}")
+        buttons.append([("🔎 Pesquisar usuário", "a:searchuser")])
+        buttons.append([("⬅️ ADM", "a:home")])
+        ctx.show("\n\n━━━━━━━━━━━━━━━\n\n".join(lines), buttons)
+
+    def _channel_member_status(self, user_id):
+        """(texto, dentro?) do canal obrigatório, sem quebrar se falhar."""
+        ch = self.channel()
+        if not ch:
+            return "📣 Canal: não configurado", None
+        try:
+            member = self.master_client().get_chat_member(ch, user_id)
+        except TelegramError:
+            return ("📣 Canal: não consegui verificar (o bot principal é "
+                    "ADM do canal?)"), None
+        status = (member or {}).get("status") or ""
+        if status in ("member", "administrator", "creator"):
+            return "✅ Verificado: está no canal", True
+        if status in ("kicked", "banned"):
+            return "🚫 Banido do canal", False
+        return "❌ Não está no canal (não verificado)", False
+
+    def _admin_user_profile(self, ctx, user_id):
+        db = self.db
+        u = db.user(user_id)
+        if not u:
+            return ctx.show("Usuário não encontrado.",
+                            [[("👥 Usuários", "a:users")], [("👑 ADM", "a:home")]])
+        bots = db.tenants_of(user_id)
+        channel_text, _ = self._channel_member_status(user_id)
+        if u["banned"]:
+            scope = u["ban_scope"] or "bots"
+            ban_text = ("🚫 <b>Banido — só do bot principal e do canal</b> "
+                        "(os bots dele continuam funcionando)"
+                        if scope == "person" else
+                        "🚫 <b>Banido — do bot principal, do canal e os "
+                        "bots foram suspensos</b>")
+            if u["banned_at"]:
+                ban_text += f"\n\nBanido em: {self.fmt_date_brt(u['banned_at'])}"
+        else:
+            ban_text = "✅ Não banido"
+        lines = [
+            f"👤 <b>{esc(u['first_name'] or '-')}</b>\n\n"
+            f"@username: @{esc(u['username'] or '-')}\n\n"
+            f"ID: <code>{u['tg_id']}</code>\n\n"
+            f"Cadastro: {self.fmt_date_brt(u['created_at'])}\n\n"
+            f"{channel_text}\n\n"
+            f"{ban_text}",
+            f"🤖 <b>Bots desta pessoa: {len(bots)}</b>"
+            + ("\n\nToque em um bot para editar o plano dele "
+               "(dar teste, ativar grátis, marcar pago, tirar acesso…)."
+               if bots else "\n\nAinda não criou nenhum bot.")]
+        buttons = []
+        for t in bots:
+            lines.append(
+                f"🤖 <b>@{esc(t['username'])}</b> — {esc(t['sales_name'] or '-')}\n\n"
+                f"Tipo: {esc(modules_label(t['modules'].split(',')))}\n\n"
+                f"Plano: <b>{self.tenant_status_label(t)}</b>"
+                + ("\n\n🚫 Bot banido" if t["banned"] else ""))
+            buttons.append([(f"⚙️ @{t['username']} — "
+                             f"{self.tenant_short_status(t)}",
+                             f"a:bot:{t['id']}")])
+        if user_id != self.master_admin_id:
+            if u["banned"]:
+                buttons.append([("✅ Desbanir esta pessoa",
+                                 f"a:person:unban:{user_id}")])
+            else:
+                buttons.append([("🚫 Banir esta pessoa",
+                                 f"a:person:ban:{user_id}")])
+        buttons.append([("👥 Usuários", "a:users"),
+                        ("💎 Clientes", "a:clients"),
+                        ("🚫 Banidos", "a:banned")])
         buttons.append([("⬅️ ADM", "a:home")])
         ctx.show("\n\n━━━━━━━━━━━━━━━\n\n".join(lines), buttons)
 
@@ -901,14 +1111,16 @@ class MasterMixin:
         tenants = self.db.q(
             "SELECT * FROM tenants ORDER BY id DESC LIMIT ? OFFSET ?",
             (PAGE_SIZE, offset))
-        lines, rows = ["🤖 <b>Bots dos clientes</b>"], []
+        lines, rows = ["🤖 <b>Bots dos clientes</b>\n\n👆 Toque em um bot "
+                       "para ver e editar o plano."], []
         for t in tenants:
             lines.append(
                 f"🤖 <b>#{t['id']} @{esc(t['username'])}</b>\n\n"
                 f"Dono: {t['owner_id']}\n\n"
-                f"Status: {self.tenant_status_label(t)}"
+                f"Plano: {self.tenant_status_label(t)}"
                 + ("\n\n🚫 Banido" if t["banned"] else ""))
-            rows.append([(f"⚙️ #{t['id']} @{t['username']}", f"a:bot:{t['id']}")])
+            rows.append([(f"⚙️ #{t['id']} @{t['username']} — "
+                          f"{self.tenant_short_status(t)}", f"a:bot:{t['id']}")])
         if not tenants:
             lines.append("Nenhum bot criado ainda.")
         rows += pagination_rows(page, pages, "a:bots")
@@ -919,72 +1131,388 @@ class MasterMixin:
         t = self.db.tenant(tenant_id)
         if not t:
             return ctx.show("Bot não encontrado.")
-        rows = []
-        if t["status"] == "pending_payment":
-            rows.append([("🎁 Ativar grátis (cliente antigo)", f"a:act:free:{t['id']}")])
-        if t["status"] in ("active", "pending_payment"):
-            rows.append([("⏸️ Suspender", f"a:act:suspend:{t['id']}")])
-        if t["status"] == "suspended":
-            rows.append([("▶️ Reativar", f"a:act:reactivate:{t['id']}")])
-        if t["status"] not in ("revoked", "deleted"):
-            rows.append([("🚫 Revogar do painel", f"a:act:revoke:{t['id']}")])
-        rows.append([("🚫 Banir bot" if not t["banned"] else "✅ Desbanir bot",
-                      f"a:act:{'unbanbot' if t['banned'] else 'banbot'}:{t['id']}")])
-        rows.append([("🚫 Banir o dono", f"a:person:ban:{t['owner_id']}")])
-        rows.append([("⬅️ Bots", "a:bots")])
-        trial_info = ""
+        owner = self.db.user(t["owner_id"])
+        owner_label = (f"{esc(owner['first_name'] or '-')} "
+                       f"(@{esc(owner['username'] or '-')})" if owner else "-")
+        rows = [[("✏️ Editar plano deste bot", f"a:plan:{t['id']}")],
+                [("👤 Perfil do dono", f"a:user:{t['owner_id']}")],
+                [("🚫 Banir bot" if not t["banned"] else "✅ Desbanir bot",
+                  f"a:plando:{'unbanbot' if t['banned'] else 'banbot'}:{t['id']}")],
+                [("⬅️ Bots", "a:bots"), ("👑 ADM", "a:home")]]
+        extra = ""
         if t["status"] == "pending_payment" and t["trial_expires_at"]:
-            trial_info = (f"\n\n🎁 Teste grátis até: "
-                          f"{t['trial_expires_at'][:16].replace('T', ' ')} UTC"
-                          + (f"\n\n⏰ Próximo lembrete: "
-                             f"{t['next_reminder_at'][:16].replace('T', ' ')} UTC"
-                             if t["next_reminder_at"] else ""))
+            extra = (f"\n\n🎁 Teste grátis até: "
+                     f"{self.fmt_date_brt(t['trial_expires_at'])}"
+                     + (f"\n\n⏰ Próximo lembrete de pagamento: "
+                        f"{self.fmt_date_brt(t['next_reminder_at'])}"
+                        if t["next_reminder_at"] else ""))
+        if t["activated_at"]:
+            extra += f"\n\n💎 Ativado em: {self.fmt_date_brt(t['activated_at'])}"
         ctx.show(f"🤖 <b>@{esc(t['username'])}</b> (#{t['id']})\n\n"
                  f"Nome: {esc(t['sales_name'] or '-')}\n\n"
                  f"Tipo: {esc(modules_label(t['modules'].split(',')))}\n\n"
-                 f"Dono: {t['owner_id']}\n\n"
-                 f"Status: {self.tenant_status_label(t)}"
-                 + ("\n\n🚫 Banido" if t["banned"] else "") +
-                 f"\n\nCriado em: {(t['created_at'] or '')[:16].replace('T', ' ')}"
-                 + trial_info, rows)
+                 f"Dono: {owner_label} — ID {t['owner_id']}\n\n"
+                 f"Plano: <b>{self.tenant_status_label(t)}</b>"
+                 + ("\n\n🚫 Bot banido" if t["banned"] else "") +
+                 f"\n\nCriado em: {self.fmt_date_brt(t['created_at'])}"
+                 + extra, rows)
 
-    def _admin_bot_action(self, ctx, action, tenant_id):
+    # --- editar plano do cliente (por bot, com confirmação) -------------------
+    def _admin_plan_menu(self, ctx, tenant_id):
+        t = self.db.tenant(tenant_id)
+        if not t:
+            return ctx.show("Bot não encontrado.")
+        rows = []
+        if self.in_trial(t):
+            rows.append([("⏰ Estender o teste grátis",
+                          f"a:trialchoose:extend:{t['id']}")])
+            rows.append([("🎁 Reiniciar o teste grátis",
+                          f"a:trialchoose:give:{t['id']}")])
+        else:
+            rows.append([("🎁 Dar teste grátis",
+                          f"a:trialchoose:give:{t['id']}")])
+        if not (t["status"] == "active" and t["activation_kind"] == "free"):
+            rows.append([("🎁 Ativar permanente GRÁTIS (cortesia)",
+                          f"a:plando:free:{t['id']}")])
+        if not (t["status"] == "active"
+                and t["activation_kind"] in ("paid", "manual_paid")):
+            rows.append([("💎 Marcar como PAGO (permanente)",
+                          f"a:plando:paid:{t['id']}")])
+        if t["status"] in ("active", "pending_payment"):
+            rows.append([("⏸️ Tirar o acesso (suspender)",
+                          f"a:plando:suspend:{t['id']}")])
+        if t["status"] == "suspended":
+            rows.append([("▶️ Reativar (devolver o acesso)",
+                          f"a:plando:reactivate:{t['id']}")])
+        if t["status"] not in ("revoked", "deleted"):
+            rows.append([("🚫 Revogar do painel", f"a:plando:revoke:{t['id']}")])
+        if t["status"] != "deleted":
+            rows.append([("🗑️ Excluir a criação", f"a:plando:delete:{t['id']}")])
+        rows.append([("⬅️ Voltar ao bot", f"a:bot:{t['id']}"),
+                     ("👤 Perfil do dono", f"a:user:{t['owner_id']}")])
+        ctx.show(f"✏️ <b>Editar plano de @{esc(t['username'])}</b>\n\n"
+                 f"Plano atual: <b>{self.tenant_status_label(t)}</b>\n\n"
+                 "Escolha o que quer fazer. Tudo pede confirmação antes e "
+                 "vale na hora:", rows)
+
+    _PLAN_CONFIRM = {
+        "free": ("🎁 Ativar permanente GRÁTIS",
+                 "O bot fica ativo para sempre como cortesia, sem a pessoa "
+                 "pagar a taxa. No perfil vai aparecer 🎁 GRÁTIS. Não posta "
+                 "no canal."),
+        "paid": ("💎 Marcar como PAGO",
+                 "O bot fica ativo permanente e no perfil vai aparecer "
+                 "💎 PAGO (marcado no ADM). Use quando a pessoa pagou por "
+                 "fora ou você quer registrar que já pagou. Não gera Pix "
+                 "nem posta no canal."),
+        "suspend": ("⏸️ Tirar o acesso (suspender)",
+                    "O bot para de funcionar na hora, mas todos os dados "
+                    "ficam guardados. Você pode reativar quando quiser e "
+                    "ele volta do ponto em que estava."),
+        "reactivate": ("▶️ Reativar",
+                       "O bot volta a funcionar do ponto em que estava "
+                       "antes da suspensão."),
+        "revoke": ("🚫 Revogar do painel",
+                   "O bot sai do seu painel e para de funcionar aqui. O "
+                   "token pode funcionar fora daqui. Para voltar, a pessoa "
+                   "cria e paga de novo."),
+        "delete": ("🗑️ Excluir a criação",
+                   "A criação é excluída do painel e o bot para de "
+                   "funcionar aqui. Os dados ficam no banco, mas a pessoa "
+                   "precisa criar de novo para voltar."),
+        "banbot": ("🚫 Banir este bot",
+                   "Só este bot fica bloqueado. A pessoa e os outros bots "
+                   "dela continuam normais."),
+        "unbanbot": ("✅ Desbanir este bot",
+                     "Este bot volta a funcionar normalmente."),
+    }
+
+    def _admin_plan_confirm(self, ctx, action, tenant_id):
+        t = self.db.tenant(tenant_id)
+        if not t or action not in self._PLAN_CONFIRM:
+            return ctx.show("Bot não encontrado.")
+        title, desc = self._PLAN_CONFIRM[action]
+        ctx.show(f"{title}\n\n"
+                 f"🤖 Bot: <b>@{esc(t['username'])}</b>\n\n"
+                 f"Plano atual: {self.tenant_status_label(t)}\n\n"
+                 f"{desc}\n\nConfirma?",
+                 [[(f"✅ Sim, {title.split(' ', 1)[-1].lower()}",
+                    f"a:planyes:{action}:{tenant_id}")],
+                  [("⬅️ Voltar sem mexer", f"a:plan:{tenant_id}")]])
+
+    def _notify_owner(self, tenant, text):
+        try:
+            self.master_client().send_message(tenant["owner_id"], text)
+        except TelegramError:
+            log.warning("aviso ao dono não entregue (tenant %s)", tenant["id"])
+
+    def _admin_plan_execute(self, ctx, action, tenant_id):
         db = self.db
         t = db.tenant(tenant_id)
         if not t:
             return ctx.show("Bot não encontrado.")
-        if action == "suspend" and t["status"] in ("active", "pending_payment"):
-            # guarda de onde veio: reativar bot em teste volta para aguardando
-            # pagamento (não vira ativação gratuita)
+        username = esc(t["username"])
+        if action in ("free", "paid"):
+            kind = "free" if action == "free" else "manual_paid"
+            if t["status"] == "pending_payment":
+                # ativa com PDF de instruções, sem post no canal
+                self.activate_tenant(tenant_id, channel_post=False, kind=kind)
+            else:
+                db.x("UPDATE tenants SET status='active', activation_kind=?, "
+                     "activated_at=COALESCE(activated_at,?), "
+                     "next_reminder_at=NULL WHERE id=?",
+                     (kind, now_iso(), tenant_id))
+                db.tset(tenant_id, "suspended_from", "")
+                self._notify_owner(
+                    t, f"🎉 Seu bot @{username} foi ativado para sempre! "
+                       "Ele já está online e permanente, sem mensalidade.")
+            msg = ("🎁 Bot ativado permanente GRÁTIS (cortesia)."
+                   if action == "free" else
+                   "💎 Bot marcado como PAGO e ativo permanente.")
+        elif action == "suspend" and t["status"] in ("active",
+                                                     "pending_payment"):
             db.tset(tenant_id, "suspended_from", t["status"])
-            db.x("UPDATE tenants SET status='suspended' WHERE id=?", (tenant_id,))
-            return ctx.show("⏸️ Bot suspenso. Os dados ficam guardados; reative quando quiser.",
-                            [[("⬅️ Bots", "a:bots")], [("👑 ADM", "a:home")]])
-        if action == "reactivate" and t["status"] == "suspended":
+            db.x("UPDATE tenants SET status='suspended' WHERE id=?",
+                 (tenant_id,))
+            self._notify_owner(t, f"⏸️ Seu bot @{username} foi suspenso "
+                                  "temporariamente. Fale com o suporte.")
+            msg = "⏸️ Acesso tirado: bot suspenso (dados guardados)."
+        elif action == "reactivate" and t["status"] == "suspended":
             back = db.tget(tenant_id, "suspended_from") or "active"
+            back = back.removeprefix("ban:")
             if back not in ("active", "pending_payment"):
                 back = "active"
-            db.x("UPDATE tenants SET status=? WHERE id=? AND status='suspended'",
-                 (back, tenant_id))
-            return ctx.show("▶️ Bot reativado!" if back == "active" else
-                            "▶️ Bot reativado para aguardando pagamento da taxa.",
-                            [[("⬅️ Bots", "a:bots")], [("👑 ADM", "a:home")]])
-        msgs = {
-            "revoke": ("UPDATE tenants SET status='revoked' WHERE id=?",
-                       "🚫 Bot revogado do painel. O token pode funcionar fora daqui, mas "
-                       "neste painel não. Para voltar, a pessoa cria e paga de novo."),
-            "banbot": ("UPDATE tenants SET banned=1 WHERE id=?", "🚫 Bot banido."),
-            "unbanbot": ("UPDATE tenants SET banned=0 WHERE id=?", "✅ Bot desbanido."),
-        }
-        if action == "free":
-            # cortesia: ativa e manda o PDF, mas NÃO posta no canal
-            # (no canal só entra quem contratou e pagou a taxa)
-            ok = self.activate_tenant(tenant_id, channel_post=False)
-            return ctx.show("🎁 Bot ativado gratuitamente!" if ok else "Bot já estava ativo.",
-                            [[("⬅️ Bots", "a:bots")]])
-        sql, msg = msgs[action]
-        db.x(sql, (tenant_id,))
-        ctx.show(msg, [[("⬅️ Bots", "a:bots")], [("👑 ADM", "a:home")]])
+            db.x("UPDATE tenants SET status=? WHERE id=? AND "
+                 "status='suspended'", (back, tenant_id))
+            db.tset(tenant_id, "suspended_from", "")
+            self._notify_owner(t, f"▶️ Seu bot @{username} foi reativado!")
+            msg = ("▶️ Bot reativado e funcionando!" if back == "active"
+                   else "▶️ Bot reativado para teste/aguardando pagamento.")
+        elif action == "revoke":
+            db.x("UPDATE tenants SET status='revoked', "
+                 "next_reminder_at=NULL WHERE id=?", (tenant_id,))
+            self._notify_owner(t, f"🚫 Seu bot @{username} foi revogado "
+                                  "do painel. Fale com o suporte.")
+            msg = "🚫 Bot revogado do painel."
+        elif action == "delete":
+            db.x("UPDATE tenants SET status='deleted', "
+                 "next_reminder_at=NULL WHERE id=?", (tenant_id,))
+            msg = "🗑️ Criação excluída do painel."
+        elif action == "banbot":
+            db.x("UPDATE tenants SET banned=1 WHERE id=?", (tenant_id,))
+            msg = "🚫 Bot banido (só este bot)."
+        elif action == "unbanbot":
+            db.x("UPDATE tenants SET banned=0 WHERE id=?", (tenant_id,))
+            msg = "✅ Bot desbanido."
+        else:
+            msg = "Nada mudou: essa ação não se aplica ao plano atual."
+        t = db.tenant(tenant_id)
+        ctx.show(f"{msg}\n\n🤖 @{username}\n\n"
+                 f"Plano agora: <b>{self.tenant_status_label(t)}</b>",
+                 [[("✏️ Editar plano", f"a:plan:{tenant_id}"),
+                   ("👤 Perfil do dono", f"a:user:{t['owner_id']}")],
+                  [("⬅️ Bots", "a:bots"), ("👑 ADM", "a:home")]])
+
+    def _admin_bot_action(self, ctx, action, tenant_id):
+        # callbacks antigos (a:act:*) continuam funcionando
+        return self._admin_plan_execute(ctx, action, tenant_id)
+
+    # --- dar / estender teste grátis -------------------------------------------
+    def _admin_trial_choose(self, ctx, mode, tenant_id):
+        t = self.db.tenant(tenant_id)
+        if not t:
+            return ctx.show("Bot não encontrado.")
+        title = ("⏰ <b>Estender o teste grátis</b>" if mode == "extend"
+                 else "🎁 <b>Dar teste grátis</b>")
+        explain = ("O tempo escolhido é somado ao que ainda resta do teste."
+                   if mode == "extend" else
+                   "O bot volta a funcionar com acesso total durante o "
+                   "teste e trava de novo quando acabar, até pagar a taxa.")
+        ctx.show(f"{title} de @{esc(t['username'])}\n\n"
+                 f"Plano atual: {self.tenant_status_label(t)}\n\n"
+                 f"{explain}\n\nEscolha a duração:",
+                 [[("10 minutos", f"a:trialdo:{mode}:10:{tenant_id}"),
+                   ("30 minutos", f"a:trialdo:{mode}:30:{tenant_id}")],
+                  [("1 hora", f"a:trialdo:{mode}:60:{tenant_id}"),
+                   ("6 horas", f"a:trialdo:{mode}:360:{tenant_id}")],
+                  [("1 dia", f"a:trialdo:{mode}:1440:{tenant_id}"),
+                   ("7 dias", f"a:trialdo:{mode}:10080:{tenant_id}")],
+                  [("⬅️ Voltar", f"a:plan:{tenant_id}")]])
+
+    def _admin_trial_confirm(self, ctx, mode, minutes, tenant_id):
+        t = self.db.tenant(tenant_id)
+        if not t:
+            return ctx.show("Bot não encontrado.")
+        label = (f"{minutes} minutos" if minutes < 60 else
+                 f"{minutes // 60} hora(s)" if minutes < 1440 else
+                 f"{minutes // 1440} dia(s)")
+        verb = "Estender o teste em" if mode == "extend" else "Dar teste de"
+        ctx.show(f"🎁 {verb} <b>{label}</b> para @{esc(t['username'])}?\n\n"
+                 f"Plano atual: {self.tenant_status_label(t)}\n\n"
+                 "O bot fica liberado com acesso total nesse período e "
+                 "trava depois, até pagar a taxa única permanente.",
+                 [[(f"✅ Sim, {verb.lower()} {label}",
+                    f"a:trialyes:{mode}:{minutes}:{tenant_id}")],
+                  [("⬅️ Voltar sem mexer", f"a:plan:{tenant_id}")]])
+
+    def _admin_trial_execute(self, ctx, mode, minutes, tenant_id):
+        db = self.db
+        t = db.tenant(tenant_id)
+        if not t:
+            return ctx.show("Bot não encontrado.")
+        now = self.now()
+        if mode == "extend" and self.in_trial(t):
+            expires = self.trial_expires_at(t) + timedelta(minutes=minutes)
+        else:
+            expires = now + timedelta(minutes=minutes)
+        db.x("UPDATE tenants SET status='pending_payment', "
+             "trial_expires_at=?, trial_warned_at=NULL, "
+             "last_reminder_at=NULL, next_reminder_at=NULL, "
+             "activation_kind='' WHERE id=?", (iso_of(expires), tenant_id))
+        db.tset(tenant_id, "suspended_from", "")
+        self._notify_owner(
+            t, f"🎁 Você ganhou teste grátis no bot @{esc(t['username'])} "
+               f"até {self.fmt_date_brt(iso_of(expires))} (Brasília), com "
+               "acesso total. Aproveite!")
+        t = db.tenant(tenant_id)
+        ctx.show(f"🎁 Teste grátis aplicado!\n\n🤖 @{esc(t['username'])}\n\n"
+                 f"Plano agora: <b>{self.tenant_status_label(t)}</b>",
+                 [[("✏️ Editar plano", f"a:plan:{tenant_id}"),
+                   ("👤 Perfil do dono", f"a:user:{t['owner_id']}")],
+                  [("⬅️ Bots", "a:bots"), ("👑 ADM", "a:home")]])
+
+    # --- banir pessoa com escolha de alcance -------------------------------------
+    def _admin_ban_choose(self, ctx, user_id):
+        u = self.db.user(user_id)
+        if not u:
+            return ctx.show("Usuário não encontrado.")
+        if user_id == self.master_admin_id:
+            return ctx.show("Você não pode banir a si mesma. 😊",
+                            [[("👑 ADM", "a:home")]])
+        bots = self.db.tenants_of(user_id)
+        ctx.show(
+            f"🚫 <b>Banir {esc(u['first_name'] or '-')} "
+            f"(@{esc(u['username'] or '-')})?</b>\n\n"
+            f"ID: {user_id} • Bots: {len(bots)}\n\n"
+            "Escolha o alcance do banimento:\n\n"
+            "👤 <b>Só a pessoa</b>\n"
+            "Ela é banida do bot principal e removida do canal de "
+            "notificações. <b>Os bots dela continuam funcionando</b> "
+            "normalmente.\n\n"
+            "🤖 <b>Pessoa + bots</b>\n"
+            "Além disso, todos os bots dela são suspensos na hora "
+            "(dados guardados; ao desbanir, voltam).",
+            [[("👤 Só pessoa + canal (bots continuam)",
+              f"a:ban:person:{user_id}")],
+             [("🤖 Pessoa + canal + suspender os bots",
+              f"a:ban:bots:{user_id}")],
+             [("⬅️ Voltar sem banir", f"a:user:{user_id}")]])
+
+    def _admin_ban_confirm(self, ctx, scope, user_id):
+        u = self.db.user(user_id)
+        if not u or scope not in ("person", "bots"):
+            return ctx.show("Usuário não encontrado.")
+        bots = self.db.tenants_of(user_id)
+        detail = ("Ela sai do bot principal e é removida do canal. "
+                  f"Os {len(bots)} bot(s) dela <b>continuam funcionando</b>."
+                  if scope == "person" else
+                  "Ela sai do bot principal e do canal, e os "
+                  f"{len(bots)} bot(s) dela são <b>suspensos na hora</b>.")
+        ctx.show(f"🚫 Confirmar banimento de <b>{esc(u['first_name'] or '-')} "
+                 f"(@{esc(u['username'] or '-')})</b>?\n\n{detail}",
+                 [[("🚫 Sim, banir", f"a:banyes:{scope}:{user_id}")],
+                  [("⬅️ Voltar sem banir", f"a:user:{user_id}")]])
+
+    def _channel_ban(self, user_id, ban=True):
+        """Ban/desban no canal. Retorna texto do resultado para a dona."""
+        ch = self.channel()
+        if not ch:
+            return "📣 Canal não configurado: nada para remover de lá."
+        try:
+            if ban:
+                self.master_client().ban_chat_member(ch, user_id)
+                self.db.x("UPDATE users SET channel_banned=1 WHERE tg_id=?",
+                          (user_id,))
+                return "📣 Removida e banida do canal de notificações."
+            self.master_client().unban_chat_member(ch, user_id)
+            self.db.x("UPDATE users SET channel_banned=0 WHERE tg_id=?",
+                      (user_id,))
+            return ("📣 Desbanida do canal (ela precisa entrar de novo "
+                    "pelo link para voltar).")
+        except TelegramError as exc:
+            action = "remover do canal" if ban else "desbanir do canal"
+            return (f"⚠️ Não consegui {action}: {esc(exc)}\n"
+                    "Confira se o bot principal é ADM do canal com "
+                    "permissão de banir. O resto do banimento valeu.")
+
+    def _admin_ban_execute(self, ctx, scope, user_id):
+        db = self.db
+        u = db.user(user_id)
+        if not u or scope not in ("person", "bots"):
+            return ctx.show("Usuário não encontrado.")
+        if user_id == self.master_admin_id:
+            return ctx.show("Você não pode banir a si mesma. 😊",
+                            [[("👑 ADM", "a:home")]])
+        db.x("UPDATE users SET banned=1, ban_scope=?, banned_at=? "
+             "WHERE tg_id=?", (scope, now_iso(), user_id))
+        channel_result = self._channel_ban(user_id, ban=True)
+        suspended = 0
+        if scope == "bots":
+            for t in db.tenants_of(user_id):
+                if t["status"] in ("active", "pending_payment"):
+                    db.tset(t["id"], "suspended_from", f"ban:{t['status']}")
+                    db.x("UPDATE tenants SET status='suspended' WHERE id=?",
+                         (t["id"],))
+                    suspended += 1
+        bots_text = (f"🤖 {suspended} bot(s) suspenso(s) na hora."
+                     if scope == "bots" else
+                     "🤖 Os bots dela continuam funcionando normalmente.")
+        ctx.show(f"🚫 <b>{esc(u['first_name'] or '-')} banido(a).</b>\n\n"
+                 f"{channel_result}\n\n{bots_text}",
+                 [[("👤 Perfil da pessoa", f"a:user:{user_id}")],
+                  [("🚫 Banidos", "a:banned"), ("👑 ADM", "a:home")]])
+
+    def _admin_unban_confirm(self, ctx, user_id):
+        u = self.db.user(user_id)
+        if not u:
+            return ctx.show("Usuário não encontrado.")
+        scope = u["ban_scope"] or "bots"
+        detail = ("Ela volta a usar o bot principal e é desbanida do canal "
+                  "(precisa entrar de novo pelo link). Os bots dela já "
+                  "estavam funcionando."
+                  if scope == "person" else
+                  "Ela volta a usar o bot principal, é desbanida do canal "
+                  "(precisa entrar de novo pelo link) e os bots suspensos "
+                  "pelo banimento voltam a funcionar.")
+        ctx.show(f"✅ Desbanir <b>{esc(u['first_name'] or '-')} "
+                 f"(@{esc(u['username'] or '-')})</b>?\n\n{detail}",
+                 [[("✅ Sim, desbanir", f"a:unbanyes:{user_id}")],
+                  [("⬅️ Voltar", f"a:user:{user_id}")]])
+
+    def _admin_unban_execute(self, ctx, user_id):
+        db = self.db
+        u = db.user(user_id)
+        if not u:
+            return ctx.show("Usuário não encontrado.")
+        db.x("UPDATE users SET banned=0, ban_scope='', banned_at=NULL "
+             "WHERE tg_id=?", (user_id,))
+        channel_result = self._channel_ban(user_id, ban=False)
+        restored = 0
+        for t in db.tenants_of(user_id):
+            origin = db.tget(t["id"], "suspended_from")
+            if t["status"] == "suspended" and origin.startswith("ban:"):
+                back = origin.removeprefix("ban:")
+                if back not in ("active", "pending_payment"):
+                    back = "active"
+                db.x("UPDATE tenants SET status=? WHERE id=?", (back, t["id"]))
+                db.tset(t["id"], "suspended_from", "")
+                restored += 1
+        ctx.show(f"✅ <b>{esc(u['first_name'] or '-')} desbanido(a).</b>\n\n"
+                 f"{channel_result}\n\n"
+                 f"🤖 {restored} bot(s) restaurado(s) do banimento.",
+                 [[("👤 Perfil da pessoa", f"a:user:{user_id}")],
+                  [("👥 Usuários", "a:users"), ("👑 ADM", "a:home")]])
+
 
     def _admin_text(self, ctx, state, data):
         from .db import parse_money
@@ -1045,6 +1573,29 @@ class MasterMixin:
             db.clear_session("master", 0, ctx.user_id)
             return ctx.show(f"✅ Canal configurado: {esc(ch)}. Lembre: o bot principal "
                             "precisa ser ADM do canal.", [[("👑 ADM", "a:home")]])
+        if state == "admin_search_user":
+            query = ctx.text.strip()
+            found = None
+            if query.isdigit():
+                found = db.user(int(query))
+            else:
+                found = db.one("SELECT * FROM users WHERE lower(username)=?",
+                               (query.lstrip("@").lower(),))
+            if not found:
+                return ctx.show("🔎 Não achei essa pessoa. Confira o ID ou "
+                                "@username e envie de novo, ou volte:",
+                                [[("⬅️ Usuários", "a:users")]])
+            db.clear_session("master", 0, ctx.user_id)
+            return self._admin_user_profile(ctx, found["tg_id"])
+        if state == "admin_channel_url":
+            url = ctx.text.strip()
+            if not url.startswith(("https://t.me/", "http://t.me/")):
+                return ctx.show("Envie um link do Telegram "
+                                "(ex.: https://t.me/+abc123):")
+            db.set("channel_url", url)
+            db.clear_session("master", 0, ctx.user_id)
+            return ctx.show("✅ Link de entrada do canal atualizado.",
+                            [[("📣 Canal", "a:channel")], [("👑 ADM", "a:home")]])
         if state == "admin_gw_cred":
             return self.handle_gateway_text(ctx, 0, data)
         return self._admin(ctx, "", {})

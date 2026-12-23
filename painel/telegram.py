@@ -91,6 +91,15 @@ class TelegramClient:
     def get_chat_member(self, chat_id, user_id):
         return self.call("getChatMember", chat_id=chat_id, user_id=user_id)
 
+    def ban_chat_member(self, chat_id, user_id):
+        """Remove e bane do canal/grupo (precisa ser ADM com permissão)."""
+        return self.call("banChatMember", chat_id=chat_id, user_id=user_id)
+
+    def unban_chat_member(self, chat_id, user_id):
+        """Desbane do canal/grupo (só se estiver banido)."""
+        return self.call("unbanChatMember", chat_id=chat_id,
+                         user_id=user_id, only_if_banned=True)
+
     def set_my_commands(self, commands, scope=None):
         """Menu de comandos; scope=None é o padrão (todo mundo).
 
